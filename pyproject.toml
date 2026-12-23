@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arm2lean"
+version = "0.1.0"
+description = "Check register contracts on linked AArch64 functions with Lean 4"
+requires-python = ">=3.10"
+
+[project.scripts]
+arm2lean = "arm2lean.__main__:main"
+
+[tool.setuptools]
+packages = ["arm2lean", "arm2lean_model"]
+package-dir = {arm2lean_model = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+arm2lean_model = ["lean-toolchain", "lakefile.toml", "lake-manifest.json", "Arm2Lean.lean", "Arm2Lean/*.lean"]
