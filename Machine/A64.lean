@@ -51,29 +51,36 @@ def logicalFlags (v : W) : Flags := fun k =>
 structure State where
   w : Nat → W
   x : Nat → X
+  -- Preserve provenance for the supported PC-relative pool loads.
+  addr : Nat → Option X
   vec : Nat → V
   flags : Flags
 
 def initial (a b c : W) : State :=
   let regs := fun i : Nat => if i == 0 then a else if i == 1 then b else if i == 2 then c else 0
-  ⟨regs, fun i => (regs i).zeroExtend 64, fun _ => (0, 0), literal 0⟩
+  ⟨regs, fun i => (regs i).zeroExtend 64, fun _ => none, fun _ => (0, 0), literal 0⟩
 
 def update {α : Type} (f : Nat → α) (i : Nat) (v : α) : Nat → α :=
   fun j => if j == i then v else f j
 
 def State.setW (s : State) (d : Nat) (val : W) : State :=
   if d == 31 then s else
-  { s with w := update s.w d val, x := update s.x d (val.zeroExtend 64) }
+  { s with addr := update s.addr d none, w := update s.w d val, x := update s.x d (val.zeroExtend 64) }
 
 def State.setX (s : State) (d : Nat) (val : X) : State :=
   if d == 31 then s else
-  { s with w := update s.w d (val.extractLsb' 0 32), x := update s.x d val }
+  { s with addr := update s.addr d none, w := update s.w d (val.extractLsb' 0 32), x := update s.x d val }
+
+def State.setAddr (s : State) (d : Nat) (val : X) : State :=
+  if d == 31 then s else
+  { s.setX d val with addr := update s.addr d (some val) }
 
 def State.setV (s : State) (d : Nat) (val : V) : State :=
   { s with vec := update s.vec d val }
 
 inductive Step where
   | next (s : State)
+  | checked (ok : Bool) (s : State)
   | branch (taken : Bool) (offset : Nat)
   | ret
   | fault
@@ -126,7 +133,7 @@ def select (s : State) (d n m cond : Nat) (inv inc : Bool) : Step :=
   -- CSET, CINC, CNEG and CSETM invert the condition.
   let val :=
     if n == m && cond < 14 && (inc || (inv && n == 31)) then
-      if s.flags (cond ^^^ 1) then alt else a
+      if s.flags (cond ^^^ 1) then (if inv && !inc then 0xffffffff else alt) else a
     else if s.flags cond then a else alt
   .next (s.setW d val)
 
@@ -203,10 +210,8 @@ def loadTable (s : State) (d addr base : Nat) (pool : List W) (idx : W) : Step :
   if addr < base || (addr - base) % 4 != 0 then .fault else
   match pool.drop ((addr - base) / 4) with
   | a :: b :: c :: e :: _ =>
-    if idx.ult 4 then
-      let v := if idx == 0 then a else if idx == 1 then b else if idx == 2 then c else e
-      .next (s.setW d v)
-    else .fault
+    let v := if idx == 0 then a else if idx == 1 then b else if idx == 2 then c else e
+    .checked (idx.ult 4) (s.setW d v)
   | _ => .fault
 
 /-- Decode one raw instruction. The model accepts only forward conditional
@@ -263,11 +268,15 @@ def step (pc word base : Nat) (pool : List W) (s : State) : Step :=
   else if word &&& 0xffc0fc00 == 0xd340fc00 then
     .next (s.setX d (s.x n >>> bits word 16 6))
   else if word &&& 0xfffffc00 == 0x1e260000 then dst (s.vec n).1
-  else if word &&& 0x1f000000 == 0x10000000 then .next (s.setX d (address pc word))
+  else if word &&& 0x1f000000 == 0x10000000 then .next (s.setAddr d (address pc word))
   else if word &&& 0xffc00000 == 0xfd400000 && n != 31 then
-    loadPair s d ((s.x n).toNat + bits word 10 12 * 8) base pool
+    match s.addr n with
+    | some addr => loadPair s d (addr.toNat + bits word 10 12 * 8) base pool
+    | none => .fault
   else if word &&& 0xffe0fc00 == 0xb8605800 && n != 31 then
-    loadTable s d (s.x n).toNat base pool b
+    match s.addr n with
+    | some addr => loadTable s d addr.toNat base pool b
+    | none => .fault
   else if word &&& 0xff800000 == 0x34000000 then .branch (s.w d == 0) (bits word 5 19)
   else if word &&& 0xff800010 == 0x54000000 then .branch (s.flags d) (bits word 5 19)
   else vector s word d n m
@@ -280,6 +289,7 @@ def execute (base : Nat) (pool : List W) : Nat → Nat → List Nat → State �
     | .ret => some (s.w 0)
     | .fault => none
     | .next t => execute base pool fuel (pc + 4) tail t
+    | .checked ok t => if ok then execute base pool fuel (pc + 4) tail t else none
     | .branch taken off =>
       if taken then
         if off == 0 then none
@@ -288,5 +298,10 @@ def execute (base : Nat) (pool : List W) : Nat → Nat → List Nat → State �
 
 def run (pc : Nat) (code : List Nat) (base : Nat) (pool : List W) (x y z : W) : Option W :=
   execute base pool code.length pc code (initial x y z)
+
+theorem maskedIndex (x : W) : (x &&& 3#32).ult 4 = true := by
+  unfold BitVec.ult
+  simp only [BitVec.toNat_and, decide_eq_true_eq]
+  exact Nat.lt_succ_of_le (Nat.and_le_right (n := x.toNat) (m := 3))
 
 end A64
