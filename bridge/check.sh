@@ -13,3 +13,11 @@ git -C "$rv" diff --quiet HEAD --
 lake build Arm2Lean
 (cd "$rv" && lake build Generated.CBigger)
 LEAN_PATH="$rv/.lake/build/lib/lean:$PWD/.lake/build/lib/lean" lean -DwarningAsError=true bridge/Portable.lean
+mkdir -p build
+export LEAN_PATH="$rv/.lake/build/lib/lean:$PWD/.lake/build/lib/lean:$PWD/build"
+for name in PwmRV DiffRV; do
+  lean -DwarningAsError=true --root=bridge -o "build/$name.olean" "bridge/$name.lean"
+done
+lean -DwarningAsError=true bridge/Corpus.lean
+python3 -m bridge.bind > build/Bind.lean
+lean -DwarningAsError=true build/Bind.lean
