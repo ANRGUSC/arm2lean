@@ -70,7 +70,15 @@ def run(args, report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="arm2lean")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("ports", "rattle"):
+        module = "campaign.prove" if argv[0]=="ports" else "campaign.rattle"
+        if not (Path.cwd()/"campaign"/(module.split(".")[-1]+".py")).is_file():
+            print("Run this command from an ARM2Lean checkout with benchmark dependencies.",file=sys.stderr)
+            return 2
+        return subprocess.call([sys.executable, "-m", module, *argv[1:]])
+    parser = argparse.ArgumentParser(prog="arm2lean",
+        epilog="Checkout commands: ports --help for paired expression proofs, rattle --help for .rt compilation.")
     commands = parser.add_subparsers(dest="action", required=True)
     doctor = commands.add_parser("doctor", help="check the Lean toolchain")
     doctor.add_argument("--prepare", action="store_true", help="build Arm2Lean")

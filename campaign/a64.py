@@ -131,7 +131,7 @@ def lift(row: dict) -> str:
         lets.append(f'let {name} := {expr}; ')
         return name
 
-    def run(addr, regs, flags):
+    def run(addr, regs, flags, visited=frozenset()):
         def read(s):
             return word(imm(s)) if s.startswith('#') else regs[s]
 
@@ -144,20 +144,26 @@ def lift(row: dict) -> str:
             raise ValueError(args)
 
         while True:
+            if addr in visited or addr not in instructions:
+                raise ValueError('cyclic or out-of-range branch')
+            visited = visited | {addr}
             op, args = instructions[addr]
             addr += 4
             d, *src = args
+            if op == 'b':
+                addr = imm(d)
+                continue
             if op == 'ret':
+                if d not in ('', 'x30'):
+                    raise ValueError('nonstandard return register')
                 return regs['w0']
             if op == 'nop':
                 continue
             if op in ('cbz', 'b.hs'):
                 target = imm(args[-1])
-                if target < addr:
-                    raise ValueError('back edge')
                 test = f'({read(d)} == 0#32)' if op == 'cbz' else flags['hs']
-                yes = run(target, regs.copy(), flags)
-                no = run(addr, regs.copy(), flags)
+                yes = run(target, regs.copy(), flags, visited)
+                no = run(addr, regs.copy(), flags, visited)
                 return f'if {test} then {yes} else {no}'
             if op in ('adr', 'adrp'):
                 regs[d] = imm(src[0])

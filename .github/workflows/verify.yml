@@ -25,7 +25,10 @@ jobs:
           repository: ANRGUSC/rattle2rust
           ref: f5c9e8aaf16af174416b9028c21040656dbe7c0e
           path: build/corpus
-          sparse-checkout: diverse
+          sparse-checkout: |
+            diverse
+            examples
+            r2r
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -61,7 +64,10 @@ jobs:
           repository: ANRGUSC/rattle2rust
           ref: f5c9e8aaf16af174416b9028c21040656dbe7c0e
           path: build/corpus
-          sparse-checkout: diverse
+          sparse-checkout: |
+            diverse
+            examples
+            r2r
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

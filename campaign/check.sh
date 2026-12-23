@@ -9,3 +9,7 @@ python3 -m campaign.check_specs "$diverse"
 python3 -m campaign.test_negative
 python3 -m campaign.prove "$diverse" --mode both
 python3 -m campaign.prove "$diverse" --mode heldout
+repo=$(dirname "$diverse")
+for name in max threshold median mac window midpoint packet fir; do
+  python3 -m arm2lean rattle "$repo" "$repo/examples/$name.rt"
+done

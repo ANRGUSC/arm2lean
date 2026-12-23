@@ -39,6 +39,8 @@ def render(row, expected, targets, timeout):
                       f'#print axioms {target}_safe']
         from campaign import armproof, rvproof
         body = (armproof if target=='a64' else rvproof).tactic(row)
+        if row['id'].startswith('rattle_') and ' * ' in expr and ' * ' in expected:
+            body = 'first | (simp only [BitVec.mul_comm]; done) | bv_decide'
         body = body.replace('bv_decide',tac).replace('\n','\n  ')
         lines += [f'theorem {target}_correct : {target} x y z = contract x y z := by',
                   f'  unfold {target} contract', '  '+body, f'#print axioms {target}_correct']

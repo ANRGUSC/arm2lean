@@ -143,3 +143,27 @@ class Commands(unittest.TestCase):
             report = self.verify(altered, "--contracts", EXAMPLES / "bigger.c", expected=1)
             self.assertEqual(report["status"], "failed")
             self.assertFalse(self.out.exists())
+
+class SumLoop(unittest.TestCase):
+    def test_loop_and_wrong_stride(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            elf = path/'sum.elf'
+            data = bytearray((EXAMPLES/'sum.elf').read_bytes())
+            start = Image(data).extract('sum').offset
+            for changed in (False,True):
+                if changed:
+                    pack_into('<I',data,start+16,0xb840850a)  # advance eight bytes
+                elf.write_bytes(data)
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc=main(['verify',str(elf),'--symbol','sum','--contracts',
+                             str(EXAMPLES/'sum.c'),'--output',str(path/'Sum.lean')])
+                report=json.loads(buf.getvalue())
+                if changed:
+                    self.assertNotEqual(rc,0)
+                    self.assertEqual(report['status'],'failed')
+                else:
+                    self.assertEqual(rc,0)
+                    self.assertEqual(report['status'],'verified')
+                    self.assertIn('[propext, Classical.choice, Quot.sound]',report['lean'])

@@ -65,6 +65,30 @@ def proof_step(words: list[int], expected: str) -> str:
 def certificate(func: Function, digest: str, contract: str) -> str:
     if not re.fullmatch("[A-Za-z_][A-Za-z_0-9]*", func.name):
         raise ValueError("use an ASCII identifier as the function name")
+    if re.fullmatch(r"\s*result\s*==\s*sum\(x0,\s*w1\)\s*", contract):
+        if len(func.code) != 36:
+            raise ValueError("expected the nine-instruction sum loop")
+        literals = ", ".join(f"0x{word:08x}" for word in func.words())
+        return f"""import Arm2Lean.Sum
+
+-- ELF SHA-256 {digest}
+-- {func.name} at {func.address:#x}, file offset {func.offset:#x}
+namespace Certificate_{func.name}
+open Arm2Lean
+
+def words : List Word := [{literals}]
+theorem exact_words : words = Arm2Lean.Sum.image := rfl
+
+theorem correct (s : State) :
+    words = Arm2Lean.Sum.image ∧
+    ∃ t, Arm2Lean.Sum.Returns s 0 (Arm2Lean.Sum.init s) (4*(readW s 1).toNat+5) t ∧
+      t.x 0 = (Arm2Lean.Sum.sum s.mem (s.x 0) (readW s 1).toNat).zeroExtend 64 ∧
+      Arm2Lean.Sum.frame s t :=
+  ⟨exact_words, Arm2Lean.Sum.correct s⟩
+
+#print axioms correct
+end Certificate_{func.name}
+"""
     expected = result(contract)
     if len(func.code) not in (8, 12):
         raise ValueError("automatic proof supports only two or three instruction leaves")
