@@ -1,3 +1,3 @@
 # ARM2Lean
 
-An experimental Lean 4 verifier for AArch64 functions. We are starting with an unsigned maximum compiled from C and Rust and comparing its result with RV2Lean.
+Experimental Lean 4 checker for small AArch64 functions. Run `lake build` to check the first unsigned maximum proof. See [the example](Arm2Lean/Examples.lean) and [compiled C and Rust inputs](examples/).

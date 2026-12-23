@@ -1,0 +1,6 @@
+name = "arm2lean"
+version = "0.1.0"
+defaultTargets = ["Arm2Lean"]
+
+[[lean_lib]]
+name = "Arm2Lean"
