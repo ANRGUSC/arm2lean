@@ -50,6 +50,8 @@ jobs:
           cmp campaign/heldout.tsv build/heldout.tsv
           python -m campaign.ledger > build/proofs.tsv
           cmp campaign/proofs.tsv build/proofs.tsv
+          python -m campaign.instruction_ledger > build/instructions.tsv
+          cmp campaign/instructions.tsv build/instructions.tsv
       - uses: actions/upload-artifact@v4
         if: always()
         with:

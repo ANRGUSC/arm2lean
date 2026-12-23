@@ -1,18 +1,22 @@
 # Checking a return value across ARM64 and RISC-V
 
-The simplest [paired proof](examples/pwm_us.lean) concerns PWM conversion. ARM64 uses LSR and RV32 uses SRLI. Both shift the unsigned input right by four bits. Lean checks that each lifted expression equals unsigned division by 16 on all 32-bit inputs, then uses transitivity to compare the targets. Compare the [machine-level proof for this same pair](../bridge/Corpus.lean) to see where the trust boundaries differ.
+For [PWM conversion](examples/linked_pwm_us.lean), the ARM64 code starts with `0x53047c00` and the RV32IM code with `0x00455513`. Lean decodes each word, executes a logical right shift and reaches a return instruction. Both executions yield unsigned division by 16 for every 32-bit input. Changing either shift to five in the final statement breaks the proof even when the lifted expressions stay unchanged.
 
 ## Results
 
-[Per-function proof hashes and native checker dependencies](proofs.tsv)
+[Instruction proof ledger](instructions.tsv) · [Expression proof ledger](proofs.tsv) · [Rattle median example](examples/linked_median.lean)
 
-| Check | Local result | Evidence |
+| Check | Result | Evidence |
 |---|---:|---|
+| ARM64 execution returns the specified value | 100/100 | [917 instruction words](../Machine/A64.lean) |
+| RV32IM execution returns the specified value | 100/100 | [1,235 instruction words](../Machine/RV32.lean) |
+| Linked return values agree for all inputs | 100/100 | [Paired theorem generator](machine.py) |
+| Lean interpreter results against benchmark vectors | 51,200/51,200 | [Executable replay](execute.py) |
 | ARM64 return expression equals contract | 100/100 | [Inputs and linked words](../benchmarks/results.tsv) |
 | RV32IM return expression equals contract | 100/100 | [Proof generator](prove.py) |
 | ARM64 and RV32IM return expressions agree | 100/100 | [Examples](examples/) |
 | Additional AArch64 C functions | 50/50 | [Source](heldout.c) and [compiler output](heldout.tsv) |
-| Rattle2Rust adapter | 10 functions from eight files | [Median](examples/rattle_median.lean) |
+| Rattle2Rust adapter | 10 functions from eight files | [Linked median](examples/linked_median.lean) |
 | QEMU ARM execution | 25,600 matching returns | [Runner](native.py) |
 | Generated Lean results against Unicorn | 25,600 per architecture | [Test](check_lift.py) |
 | Imported Lean contracts against Z3 | 9,600 evaluations | [Test](check_specs.py) |
@@ -39,6 +43,17 @@ export PATH="$(lean --print-prefix)/bin:$PATH"
 
 ## Run one proof
 
+After setup, rebuild the linked ELFs and check the three final theorems for one function.
+
+```sh
+python3 -m arm2lean linked build/corpus/diverse --only pwm_us
+LEAN_PATH=build/instructions lean build/instructions/pwm_us.lean
+```
+
+Omit `--only pwm_us` to check all 100. The tool writes Lean source, logs and a fresh `build/instructions/report.json`. It checks the ELF symbols, read-only pools and executable segments against the benchmark before generating proofs. Run `python3 -m campaign.execute` to compare both Lean interpreters to the benchmark digests.
+
+For just the expression proofs, use the faster path.
+
 ```sh
 python3 -m arm2lean ports build/corpus/diverse --only pwm_us
 lean build/both/pwm_us.lean
@@ -51,11 +66,11 @@ Run `campaign/check.sh` for the full x86 Linux path. This rebuilds both ELFs, ch
 ## Compile actual Rattle source
 
 ```sh
-python3 -m arm2lean rattle build/corpus build/corpus/examples/median.rt
+python3 -m arm2lean rattle build/corpus build/corpus/examples/median.rt --linked
 ls build/rattle/median
 ```
 
-The [adapter](rattle.py) loads the pinned Rattle2Rust parser, symbolic reference semantics and Rust emitter from Git. It emits Rust, builds both linked ELFs and checks the lifted returns against the translated function body. It accepts selected acyclic scalar functions with at most three u32 arguments and a u32 result. It rejects arithmetic requiring a restricted input domain. It does not prove the frontend correct or certify arbitrary source annotations. The 100-function benchmark follows a separate [direct rustc route](../benchmarks/README.md) for Rust-compatible ports.
+The [adapter](rattle.py) loads the pinned Rattle2Rust parser, symbolic reference semantics and Rust emitter from Git. It emits Rust, builds both linked ELFs and checks both executions against the translated function body. Omit `--linked` to check only lifted expressions. The [indexed ARM interpreter](../Machine/Control.lean) supports signed branch offsets, including backwards transfers in the median example. It uses the same branch tree as RV32 to represent the two outcomes of each conditional. It accepts selected acyclic scalar functions with at most three u32 arguments and a u32 result. It rejects arithmetic requiring a restricted input domain. It does not prove the frontend correct or certify arbitrary source annotations. The 100-function benchmark follows a separate [direct rustc route](../benchmarks/README.md) for Rust-compatible ports.
 
 ## Run on an RK3588
 
@@ -69,6 +84,10 @@ The runner checks the constant pools and instruction bytes, then installs the sa
 
 ## Proof boundaries
 
-- **Expressions.** The trusted Python translators interpret selected ARM64 and RV32IM instructions, including acyclic branches, some two-lane vector operations and fixed table reads. Capstone decodes ARM64. The RV32 path decodes raw words and generates additional load safety obligations. The symbolic calculations assume the specified argument registers, ABI return boundary and fixed read-only data. They do not prove general memory safety, execution time, termination of arbitrary loops or preservation of machine state.
-- **Lean.** Each proof quantifies over all input triples. The default bit-vector tactic uses a native certificate checker. The proof driver audits the printed dependencies and accepts only standard Lean axioms and the named native bit-vector checker axioms. In this run 99 of 100 pairs and 30 of 50 C cases used native checking. The generated Lean proofs do not certify the Python translations or ELF parsing.
+- **Linked instructions.** Each `a64_linked` and `rv32_linked` theorem proves the machine yields `some (contract x y z)` for all three 32-bit arguments. This excludes two failing executions being counted as equivalent. The final `linked_portable` theorem follows by transitivity. The [binding tests](test_binding.py) reject stale lifts and unauthorized proof dependencies.
+- **Entry and observation.** ARM starts with zero-extended inputs in X0–X2, other registers and flags zero, and two modeled low 32-bit vector lanes. RV32 starts with a0–a2 and x0 defined. Other register reads before initialization fail. Both models use bounded instruction fetch, fixed read-only tables and stop at the ABI return instruction. Success establishes a scalar result within the instruction budget. It leaves return-address validity, the caller’s state, general memory, OS behavior and physical hardware outside the claim.
+- **Proof dependencies.** All 200 instruction-to-expression proofs for the ports use standard Lean axioms only. The source and disassembly tools propose expressions, and Lean checks their equality to execution on the actual words. Correct ELF extraction, specification translation and fidelity of the hand-written ISA subsets remain assumptions. These are per-image proofs. They give no general compiler correctness theorem. The [array-sum proof](../bridge/SumRV.lean) uses a separate RV2Lean model with memory, a byte-agreement premise and induction.
+
+- **Expression-only path.** The trusted Python translators interpret selected ARM64 and RV32IM instructions, including acyclic branches, some two-lane vector operations and fixed table reads. Capstone decodes ARM64. The RV32 path decodes raw words and generates additional load safety obligations. The symbolic calculations assume the specified argument registers, ABI return boundary and fixed read-only data. They do not prove general memory safety, execution time, termination of arbitrary loops or preservation of machine state.
+- **Lean.** Each proof quantifies over all input triples. The default bit-vector tactic uses a native certificate checker. The proof driver audits the printed dependencies and accepts only standard Lean axioms and the named native bit-vector checker axioms. In this run 99 of 100 pairs and 30 of 50 C cases used native checking. The native checker dependencies are recorded separately from the instruction-to-expression proofs.
 - **Instruction models.** The three original cross-ISA proofs and the new array-sum theorem use only standard Lean axioms. The [LNSym comparison](../bridge/LNSym.lean) proves agreement on all 16 condition codes, the destination of a specific CSEL and the PC produced by RET X30. It does not establish a general simulation theorem for either symbolic translator.

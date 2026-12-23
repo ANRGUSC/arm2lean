@@ -62,7 +62,7 @@ and a stack, and runs each entry to a sentinel return address with a
 the run. Capstone checks disassembly lengths. PCs and little-endian
 instruction words are shown as hexadecimal integers. The words cover the
 function symbols only. Rebuild the ELF for constant data and PC-relative
-references. The mnemonics include instructions outside the Lean decoder.
+references. The [linked instruction proofs](../campaign/README.md) cover these words with Lean decoders that extend beyond the standalone ELF command.
 
 The measurements test bounded scalar ports under emulation. They give finite
 evidence for the shared contracts. They do not prove universal equivalence,
