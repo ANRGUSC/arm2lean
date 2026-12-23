@@ -2,6 +2,17 @@
 
 ARM2Lean checks small compiled AArch64 functions against register contracts in Lean 4. It also connects their results to [RV2Lean](https://github.com/ANRGUSC/rv2lean) proofs about RV32IM machine code.
 
+[Campaign 2 results and commands](campaign/README.md) · [ARM64 Linux and RK3588](campaign/README.md#run-on-an-rk3588) · [Proof examples](campaign/examples/)
+
+| Question | Evidence |
+|---|---|
+| Do the two lifted return expressions match the same independent contract for all inputs? | 100/100 pairs checked in Lean across six application families |
+| Do the extra compiled C expressions match their specifications? | 50/50 AArch64 cases checked in Lean |
+| Do Lean machine models execute to the same answer? | Three paired instruction-level proofs, including two of the 100 benchmark pairs |
+| Does a compiled loop terminate and preserve memory? | One [array-sum proof](Arm2Lean/Sum.lean) for every 32-bit length |
+
+The 100-pair path trusts the Python translators and Capstone. Lean checks the resulting expressions. The instruction-level proofs use a smaller model with a Lean decoder. Read [the assumptions](campaign/README.md#proof-boundaries) before relying on either result.
+
 **Try unsigned maximum.** Clang compares `w0` with `w1`. Rust reverses the operands. The RISC-V function branches. [One theorem](bridge/Portable.lean) proves that all three return the same unsigned maximum for every pair of 32-bit inputs, including ties and values with bit 31 set.
 
 | Implementation | Instructions in the linked function |
@@ -38,7 +49,16 @@ Only `verify` runs Lean. Check the exit status and current JSON report. A failed
 * [ELF extraction](arm2lean/elf.py) selects one named function from an unstripped little-endian static AArch64 ET_EXEC. It checks section bounds and the matching executable load segment. Python handles the ELF mapping and register contract translation. Review the literal words and theorem in the certificate.
 * [The Lean model](Arm2Lean/Model.lean) decodes the words. [Execution](Arm2Lean/Exec.lean) consumes the supplied straight-line instruction list and requires a final return. The example proofs establish the result, return PC, unchanged memory, stack pointer and all other general registers. Condition flags may change.
 * [Automatic proofs](arm2lean/proof.py) cover unshifted register ADD/SUB with or without flag updates, and CMP followed by unsigned CSEL, then RET X30. Use same-width w0–w7 or x0–x7 with unsigned min/max or modular +/−. The model also handles selected LSR and BIC encodings for explicit proofs. [The frame theorem](Arm2Lean/Frame.lean) covers a broader class of bodies.
-* The model assumes the supplied instructions execute in order without exceptions. Instruction fetch, alignment faults, OS loading, system calls, concurrency, dynamic linking, loops and general memory operations are outside this prototype. The handwritten semantics have no proved correspondence to Arm's specification or hardware. Neither LNSym nor DeepMind's engine is a dependency.
+* The leaf model assumes the supplied instructions execute in order without exceptions. Instruction fetch, alignment faults, OS loading, system calls, concurrency, dynamic linking and general memory operations are outside this model. [Three LNSym checks](bridge/LNSym.lean) cover condition evaluation, the destination value of one CSEL encoding and the return PC of RET X30. They leave the other instructions and hardware correspondence open.
+
+## Check a loop with memory reads
+
+```sh
+python3 -m arm2lean verify examples/sum.elf --symbol sum \
+  --contracts examples/sum.c --output build/Sum.lean
+```
+
+The [nine-instruction routine](examples/sum.c) reads a little-endian array, adds modulo 2³², returns in exactly `4n + 5` steps including RET and leaves memory unchanged. The proof uses induction on the length, total readable byte memory and wrapping 64-bit addresses. It covers the exact compiled loop shape. It does not establish that a caller allocated enough memory. A regression changes the pointer stride and checks rejection.
 
 ## Reproduction and scope
 
@@ -50,6 +70,6 @@ The benchmark uses the Rust-compatible scalar subset of Rattle2Rust's diverse su
 
 ### All-input proofs for two benchmark functions
 
-[Portable.pwm_us and Portable.difference](bridge/Corpus.lean) combine the AArch64 proofs with RV2Lean proofs generated from the RV32 instruction slices. The first returns unsigned `x / 16`. The second returns `x ^ (x & y)`, which the AArch64 compiler implements with a single BIC before returning. These theorems quantify over arbitrary 32-bit inputs under the two execution models. The other 98 benchmark functions have finite test evidence only.
+[Portable.pwm_us and Portable.difference](bridge/Corpus.lean) combine the AArch64 proofs with RV2Lean proofs generated from the RV32 instruction slices. The first returns unsigned `x / 16`. The second returns `x ^ (x & y)`, which the AArch64 compiler implements with a single BIC before returning. These theorems quantify over arbitrary 32-bit inputs under the two execution models. The other 98 benchmark functions have all-input expression proofs and finite execution evidence. Their lifting correspondence is still open.
 
 To regenerate the RV32 modules, install the benchmark Python dependencies and run `python3 bridge/generate.py /path/to/pinned/rv2lean` after the bridge check. The checked-in modules allow ordinary verification without installing the benchmark dependencies.
