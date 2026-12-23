@@ -18,7 +18,7 @@ set_option maxHeartbeats 4000000
 set_option maxRecDepth 16384
 """
 
-def render(row, expected, targets, timeout):
+def render(row, expected, targets, timeout, guard_proof=None):
     tag = 'Port_' + row['id']
     if not re.fullmatch(r'Port_[a-zA-Z0-9_]+', tag):
         raise ValueError('invalid identifier')
@@ -35,7 +35,7 @@ def render(row, expected, targets, timeout):
                   f"def {target} (x y z : BitVec 32) : BitVec 32 := {expr}"]
         tac = f'bv_decide (config := {{ timeout := {timeout} }})'
         if guard != 'true':
-            lines += [f'theorem {target}_safe : {guard} = true := by', '  '+tac,
+            lines += [f'theorem {target}_safe : {guard} = true := by', (guard_proof or '  '+tac),
                       f'#print axioms {target}_safe']
         from campaign import armproof, rvproof
         body = (armproof if target=='a64' else rvproof).tactic(row)

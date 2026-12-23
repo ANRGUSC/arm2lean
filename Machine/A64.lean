@@ -185,7 +185,9 @@ def vector (s : State) (word d n m : Nat) : Step :=
     else if code == 0x0ea09c00 then both (· * ·)
     else if code == 0x0ea03400 then both fun x y => maskIf (y.slt x)
     else if code == 0x2ea03400 then both fun x y => maskIf (y.ult x)
-    else if code == 0x2ea04400 then both laneShift
+    else if code == 0x2ea04400 then
+      match b with
+      | (lo, hi) => out (laneShift a.1 lo, laneShift a.2 hi)
     else if code == 0x2ea06c00 then both fun x y => if x.ult y then x else y
     else if code == 0x2ea01c00 then blend id
     else if code == 0x2ee01c00 then blend (~~~·)
@@ -303,5 +305,20 @@ theorem maskedIndex (x : W) : (x &&& 3#32).ult 4 = true := by
   unfold BitVec.ult
   simp only [BitVec.toNat_and, decide_eq_true_eq]
   exact Nat.lt_succ_of_le (Nat.and_le_right (n := x.toNat) (m := 3))
+
+/-- Candidate for the next state in generated straight-line proofs. The
+    proof of `continueAt` requires a successful step even when using this
+    helper, so the fallback can never justify a transition. -/
+def proposed (base : Nat) (pool : List W) (pc word : Nat) (s : State) : State :=
+  match step pc word base pool s with
+  | .next t => t
+  | _ => s
+
+theorem continueAt {base pc word fuel : Nat} {pool : List W} {tail : List Nat}
+    {s : State} {val : W} (t : State) (h : step pc word base pool s = .next t)
+    (rest : execute base pool fuel (pc+4) tail t = some val) :
+    execute base pool (fuel+1) pc (word :: tail) s = some val := by
+  rw [execute, h]
+  exact rest
 
 end A64

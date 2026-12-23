@@ -15,7 +15,11 @@ from campaign.specs import expression
 REV = "f5c9e8aaf16af174416b9028c21040656dbe7c0e"
 
 
-def backend(repo, source, out):
+def backend(repo, source, out, linked=False):
+    if linked:
+        from campaign import machine
+        machine.prepare()
+    (out/"report.json").unlink(missing_ok=True)
     # Read only the pinned frontend files from the Git object database.
     with tempfile.TemporaryDirectory() as tmp:
         module = Path(tmp)/'r2r'
@@ -61,7 +65,11 @@ def backend(repo, source, out):
                     length = sym['st_size']
                     if start<0 or length<=0 or length%4 or start+length>section['sh_size']:
                         raise ValueError('invalid RV32 function bounds')
-                    by_name[fn.name]=(sym['st_value'],section.data()[start:start+length])
+                    from campaign.linked import mapped
+                    code_bytes = section.data()[start:start+length]
+                    if mapped(rv, sym['st_value'], length, 5) != code_bytes:
+                        raise ValueError("RV32 section differs from executable bytes")
+                    by_name[fn.name]=(sym['st_value'],code_bytes)
                 images.append(by_name)
     report=[]
     for fn in functions:
@@ -79,6 +87,10 @@ def backend(repo, source, out):
         row=dict(id='rattle_'+fn.name,a64_pc=f'{arm.address:x}',rv32_pc=f'{pc:x}',
                  a64_words=' '.join(f'{w:08x}' for w in arm.words()),
                  rv32_words=' '.join(rvcode[i:i+4][::-1].hex() for i in range(0,len(rvcode),4)))
+        if linked:
+            row.update(a64_base="0", rv32_base="0", a64_rodata="", rv32_rodata="")
+            report.append(machine.check((row, expression(term)),out))
+            continue
         src=render(row,expression(term),['a64','rv32'],60)
         report.append(check((row['id'],src,out/(row['id']+'.lean'),180)))
     (out/'report.json').write_text(json.dumps(report,indent=2)+'\n')
@@ -91,5 +103,6 @@ if __name__=='__main__':
     p.add_argument('repo',type=Path)
     p.add_argument('source',type=Path)
     p.add_argument('--output',type=Path)
+    p.add_argument("--linked", action="store_true", help="also prove execution of the raw instructions")
     args=p.parse_args()
-    backend(args.repo,args.source,args.output or Path('build/rattle')/args.source.stem)
+    backend(args.repo,args.source,args.output or Path('build/rattle')/args.source.stem,args.linked)

@@ -18,7 +18,7 @@ jobs:
       - run: bridge/lnsym.sh
   replay:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -55,6 +55,8 @@ jobs:
         with:
           name: lean-proofs
           path: |
+            build/instructions
+            build/rattle
             build/both
             build/heldout
   native:
