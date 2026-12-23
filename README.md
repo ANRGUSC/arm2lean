@@ -77,3 +77,7 @@ The benchmark uses the Rust-compatible scalar subset of Rattle2Rust's diverse su
 [Portable.pwm_us and Portable.difference](bridge/Corpus.lean) combine the AArch64 proofs with RV2Lean proofs generated from the RV32 instruction slices. The first returns unsigned `x / 16`. The second returns `x ^ (x & y)`, which the AArch64 compiler implements with a single BIC before returning. These theorems quantify over arbitrary 32-bit inputs under the two execution models. The full 100-pair suite uses a separate [RV32IM decoder and interpreter](Machine/RV32.lean). Only these two benchmark functions have additional proofs against the imported RV2Lean model.
 
 To regenerate the RV32 modules, install the benchmark Python dependencies and run `python3 bridge/generate.py /path/to/pinned/rv2lean` after the bridge check. The checked-in modules allow ordinary verification without installing the benchmark dependencies.
+
+## License
+
+Original project code is available under the [BSD 3-Clause License](LICENSE). Third-party material retains its own terms.
