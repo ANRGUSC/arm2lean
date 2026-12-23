@@ -14,6 +14,7 @@ jobs:
           sudo apt-get install -y elan
           elan toolchain install "$(cat lean-toolchain)"
       - run: bash check.sh
+      - run: bridge/lnsym.sh
   replay:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -33,6 +34,23 @@ jobs:
           python -m pip install -r benchmarks/requirements.txt
           RUSTUP_TOOLCHAIN=1.90.0 python benchmarks/run.py build/corpus/diverse > build/replay.tsv
           cmp benchmarks/results.tsv build/replay.tsv
+      - name: Check symbolic contracts and cross-architecture theorems
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y elan qemu-user
+          elan toolchain install "$(cat lean-toolchain)"
+          export PATH="$(lean --print-prefix)/bin:$PATH"
+          export RUSTUP_TOOLCHAIN=1.90.0
+          campaign/check.sh
+          python -m campaign.heldout > build/heldout.tsv
+          cmp campaign/heldout.tsv build/heldout.tsv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-proofs
+          path: |
+            build/both
+            build/heldout
   native:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

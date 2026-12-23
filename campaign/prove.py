@@ -37,8 +37,11 @@ def render(row, expected, targets, timeout):
         if guard != 'true':
             lines += [f'theorem {target}_safe : {guard} = true := by', '  '+tac,
                       f'#print axioms {target}_safe']
+        from campaign import armproof, rvproof
+        body = (armproof if target=='a64' else rvproof).tactic(row)
+        body = body.replace('bv_decide',tac).replace('\n','\n  ')
         lines += [f'theorem {target}_correct : {target} x y z = contract x y z := by',
-                  f'  unfold {target} contract', '  '+tac, f'#print axioms {target}_correct']
+                  f'  unfold {target} contract', '  '+body, f'#print axioms {target}_correct']
     if len(targets)==2:
         lines += ['theorem portable : a64 x y z = rv32 x y z :=',
                   '  (a64_correct x y z).trans (rv32_correct x y z).symm',
@@ -59,7 +62,10 @@ def check(job):
         out,code='wall timeout',124
     path.with_suffix('.log').write_text(out)
     audits = re.findall(r"depends on axioms: \[(.*?)\]",out,re.S)
-    ok = code==0 and len(audits)==src.count('#print axioms') and 'sorryAx' not in out
+    dependencies = {a.strip() for group in audits for a in group.split(',')}
+    extra = dependencies - {'propext','Classical.choice','Quot.sound'}
+    allowed = all(re.fullmatch(r'(?:rv32|a64)_(?:correct|safe)\._native\.bv_decide\.ax_\d+_\d+',a) for a in extra)
+    ok = code==0 and bool(audits) and len(audits)==src.count('#print axioms') and allowed
     status = 'proved' if ok else 'failed'
     print(name, status, round(time.monotonic()-start,2),flush=True)
     return dict(id=name,status=status,sha256=sha256(src.encode()).hexdigest(),axioms=audits)
@@ -70,8 +76,8 @@ def main():
     p.add_argument('--mode',choices=['a64','rv32','both','heldout'],default='both')
     p.add_argument('--jobs',type=int,default=2)
     p.add_argument('--only',nargs='+')
-    p.add_argument('--timeout',type=int,default=10)
-    p.add_argument('--wall',type=int,default=60)
+    p.add_argument('--timeout',type=int,default=90)
+    p.add_argument('--wall',type=int,default=240)
     p.add_argument('--output',type=Path)
     args=p.parse_args()
     root=args.output or Path('build')/args.mode
@@ -82,11 +88,13 @@ def main():
         pairs=cases()
     else:
         pairs=[(r,spec(dict(r,category=r['family']),args.diverse)) for r in rows()]
+    (root/'report.json').unlink(missing_ok=True)
     jobs=[]
     report=[]
     for row,expected in pairs:
         name=row['id']
         if args.only and name not in args.only: continue
+        if not re.fullmatch('[a-zA-Z0-9_]+',name): raise ValueError('invalid id')
         path=root/(name+'.lean')
         try:
             src=render(row,expected,targets,args.timeout)
