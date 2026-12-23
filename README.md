@@ -47,3 +47,9 @@ Run `bash check.sh` for model tests, CLI regressions and cross-ISA proofs. The [
 [Paired benchmark](benchmarks/README.md) · [100 rows and machine words](benchmarks/results.tsv)
 
 The benchmark uses the Rust-compatible scalar subset of Rattle2Rust's diverse suite. It compiles adapted sources directly with rustc. Across 100 functions and 256 test cases per function, both targets matched the shared reference expressions in Unicorn, giving 51,200 successful checks. A deliberately wrong shift yielded 235 mismatches per mutated target. These counts measure finite execution tests. They do not establish source translation correctness, physical RK3588 execution or universal equivalence of all 100 functions.
+
+### All-input proofs for two benchmark functions
+
+[Portable.pwm_us and Portable.difference](bridge/Corpus.lean) combine the AArch64 proofs with RV2Lean proofs generated from the RV32 instruction slices. The first returns unsigned `x / 16`. The second returns `x ^ (x & y)`, which the AArch64 compiler implements with a single BIC before returning. These theorems quantify over arbitrary 32-bit inputs under the two execution models. The other 98 benchmark functions have finite test evidence only.
+
+To regenerate the RV32 modules, install the benchmark Python dependencies and run `python3 bridge/generate.py /path/to/pinned/rv2lean` after the bridge check. The checked-in modules allow ordinary verification without installing the benchmark dependencies.

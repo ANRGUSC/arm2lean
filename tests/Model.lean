@@ -60,3 +60,4 @@ example : leafBody differenceWords = true := rfl
 
 #print axioms pwm_correct
 #print axioms difference_correct
+#print axioms frame_exec

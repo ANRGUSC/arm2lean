@@ -2,7 +2,8 @@ import Arm2Lean
 import PwmRV
 import DiffRV
 
-open Arm2Lean Machine.RiscV
+open Arm2Lean
+open Machine.RiscV (mask modulus unsigned)
 namespace Portable
 
 private theorem mask32 (v : BitVec 32) : mask v.toNat = v.toNat :=
@@ -17,7 +18,8 @@ theorem pwm_value (x y : BitVec 32) (z : Nat) :
 theorem diff_value (x y : BitVec 32) (z : Nat) :
     ((x &&& ~~~y).zeroExtend 64).toNat = DiffRV.scalar x.toNat y.toNat z := by
   have inv : mask (y.toNat ^^^ unsigned (-1)) = (~~~y).toNat := by
-    have eq : ~~~y = y ^^^ (0xffffffff : BitVec 32) := by bv_decide
+    have eq : ~~~y = y ^^^ (0xffffffff : BitVec 32) := by
+      exact BitVec.xor_allOnes.symm
     rw [eq, ← mask32 (y ^^^ 0xffffffff), BitVec.toNat_xor]
     rfl
   simp only [DiffRV.scalar, mask32, inv]
@@ -51,7 +53,10 @@ theorem difference (a r z) :
   obtain ⟨t, ht, hv, hp, hf⟩ := difference_correct a
   refine ⟨t, ht, hf, hp, ?_, ?_⟩
   · rw [hv]
-    have h (x y : Word) : x &&& ~~~y = x ^^^ (x &&& y) := by bv_decide
+    have h (x y : Word) : x &&& ~~~y = x ^^^ (x &&& y) := by
+      apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      simp [hi] <;> grind
     rw [h]
   · rw [hv, diff_value _ _ z]
     exact DiffRV.scalar_correct _ _ _ _
