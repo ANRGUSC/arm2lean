@@ -45,3 +45,18 @@ example : arithFlags true 0x8000000000000000#64 1 0x7fffffffffffffff =
 #print axioms rustMax_correct
 #print axioms add64_correct
 #print axioms leafBody_correct
+
+-- UBFM is accepted only with the LSR alias's imms and width constraints.
+example : decode 0x531f7c00 = some (.lsr false 0 0 31) := rfl
+example : decode 0xd37ffc00 = some (.lsr true 0 0 63) := rfl
+example : decode 0x53207c00 = none := rfl -- out-of-range immr for W
+example : decode 0x53047800 = none := rfl -- different imms
+example : decode 0xd300fc00 = none := rfl -- wrong N for X
+example : decode 0x8a210000 = some (.bic true 0 0 1) := rfl
+example : decode 0x0a210400 = none := rfl -- shifted BIC
+example : decode 0x0a010000 = none := rfl -- AND
+example : leafBody pwmWords = true := rfl
+example : leafBody differenceWords = true := rfl
+
+#print axioms pwm_correct
+#print axioms difference_correct

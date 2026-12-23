@@ -45,6 +45,14 @@ def exec (i : Instr) (s : State) : State :=
     let v := if wide then (if test then readX s rn else readX s rm)
              else (if test then readW s rn else readW s rm).zeroExtend 64
     writeX { s with pc := s.pc + 4 } rd v
+  | .lsr wide rd rn amount =>
+    let v := if wide then readX s rn >>> amount.toNat
+             else (readW s rn >>> amount.toNat).zeroExtend 64
+    writeX { s with pc := s.pc + 4 } rd v
+  | .bic wide rd rn rm =>
+    let v := if wide then readX s rn &&& ~~~(readX s rm)
+             else (readW s rn &&& ~~~(readW s rm)).zeroExtend 64
+    writeX { s with pc := s.pc + 4 } rd v
   | .ret rn => { s with pc := readX s rn }
 
 /-- Execute one complete straight-line leaf body. The first word corresponds to

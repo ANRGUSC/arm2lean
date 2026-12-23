@@ -18,6 +18,7 @@ if not (ROOT / "Arm2Lean.lean").is_file():
 
 
 def save(path: Path, text: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as f:
         try:
             f.write(text)

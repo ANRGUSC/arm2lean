@@ -40,13 +40,15 @@ def Frame (s t : State) : Prop :=
 inductive Instr where
   | arith (wide sub setFlags : Bool) (rd rn rm : Reg)
   | csel (wide : Bool) (rd rn rm : Reg) (cond : BitVec 4)
+  | lsr (wide : Bool) (rd rn : Reg) (amount : BitVec 6)
+  | bic (wide : Bool) (rd rn rm : Reg)
   | ret (rn : Reg)
   deriving Repr, DecidableEq
 
 def regAt (w : Word) (lsb : Nat) : Reg := (w.extractLsb' lsb 5).toFin
 
 /-- Exact encoding masks. ADD/SUB(S) must use LSL #0. CSEL excludes
-    CSINC, CSINV and CSNEG. RET accepts its optional register operand. -/
+    CSINC, CSINV and CSNEG. BIC requires LSL #0. UBFM must encode LSR. RET accepts its optional register operand. -/
 def decode (w : Word) : Option Instr :=
   let wide := w.getLsbD 31
   let rd := regAt w 0
@@ -56,6 +58,10 @@ def decode (w : Word) : Option Instr :=
     some (.arith wide (w.getLsbD 30) (w.getLsbD 29) rd rn rm)
   else if w &&& 0x7fe00c00 == 0x1a800000 then
     some (.csel wide rd rn rm (w.extractLsb' 12 4))
+  else if w &&& 0x7fe0fc00 == 0x0a200000 then
+    some (.bic wide rd rn rm)
+  else if w &&& 0xffe0fc00 == 0x53007c00 || w &&& 0xffc0fc00 == 0xd340fc00 then
+    some (.lsr wide rd rn (w.extractLsb' 16 6))
   else if w &&& 0xfffffc1f == 0xd65f0000 then
     some (.ret rn)
   else none

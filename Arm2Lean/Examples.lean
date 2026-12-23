@@ -67,4 +67,28 @@ theorem add64_correct (s : State) :
   change (if i = 0 then _ else s.x i) = _
   exact ite_eq_right hi
 
+/-- LSR W0, W0, #4 / RET -/
+def pwmWords : List Word := [0x53047c00, 0xd65f03c0]
+
+theorem pwm_correct (s : State) :
+    ∃ t, run pwmWords s = some t ∧
+      t.x 0 = (readW s 0 >>> 4).zeroExtend 64 ∧
+      t.pc = s.x 30 ∧ Frame s t := by
+  refine ⟨_, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro i hi
+  change (if i = 0 then _ else s.x i) = _
+  exact ite_eq_right hi
+
+/-- BIC W0, W0, W1 / RET -/
+def differenceWords : List Word := [0x0a210000, 0xd65f03c0]
+
+theorem difference_correct (s : State) :
+    ∃ t, run differenceWords s = some t ∧
+      t.x 0 = (readW s 0 &&& ~~~(readW s 1)).zeroExtend 64 ∧
+      t.pc = s.x 30 ∧ Frame s t := by
+  refine ⟨_, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  intro i hi
+  change (if i = 0 then _ else s.x i) = _
+  exact ite_eq_right hi
+
 end Arm2Lean

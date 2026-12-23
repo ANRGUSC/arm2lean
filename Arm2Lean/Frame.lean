@@ -13,7 +13,8 @@ def leafBody : List Word → Bool
     match decode w with
     | none => false
     | some (.ret rn) => ws.isEmpty && rn == 30
-    | some (.arith _ _ _ rd _ _) | some (.csel _ rd _ _ _) =>
+    | some (.arith _ _ _ rd _ _) | some (.csel _ rd _ _ _)
+    | some (.lsr _ rd _ _) | some (.bic _ rd _ _) =>
       (rd == 0 || rd == 31) && leafBody ws
 
 private theorem frame_writeX (s : State) (r : Reg) (x : BitVec 64)
@@ -31,6 +32,14 @@ private theorem frame_arith (s : State) (wide sub setFlags : Bool) (rd rn rm : R
 
 private theorem frame_csel (s : State) (wide : Bool) (rd rn rm : Reg) (cond : BitVec 4)
     (hr : rd = 0 ∨ rd = 31) : Frame s (exec (.csel wide rd rn rm cond) s) := by
+  exact frame_writeX { s with pc := s.pc + 4 } rd _ hr
+
+private theorem frame_lsr (s : State) (wide : Bool) (rd rn : Reg) (amount : BitVec 6)
+    (hr : rd = 0 ∨ rd = 31) : Frame s (exec (.lsr wide rd rn amount) s) := by
+  exact frame_writeX { s with pc := s.pc + 4 } rd _ hr
+
+private theorem frame_bic (s : State) (wide : Bool) (rd rn rm : Reg)
+    (hr : rd = 0 ∨ rd = 31) : Frame s (exec (.bic wide rd rn rm) s) := by
   exact frame_writeX { s with pc := s.pc + 4 } rd _ hr
 
 /-- Every statically accepted body executes for all input values, preserves
@@ -59,6 +68,17 @@ theorem leafBody_correct (ws : List Word) (h : leafBody ws = true) (s : State) :
         simp [hd] at h
         have hf := frame_csel s wide rd rn rm cond h.1
         obtain ⟨t, ht, hp, hf'⟩ := ih h.2 (exec (.csel wide rd rn rm cond) s)
+        exact ⟨t, ht, hp.trans (hf.2.2 30 (by decide)), hf.trans hf'⟩
+
+      | lsr wide rd rn amount =>
+        simp [hd] at h
+        have hf := frame_lsr s wide rd rn amount h.1
+        obtain ⟨t, ht, hp, hf'⟩ := ih h.2 (exec (.lsr wide rd rn amount) s)
+        exact ⟨t, ht, hp.trans (hf.2.2 30 (by decide)), hf.trans hf'⟩
+      | bic wide rd rn rm =>
+        simp [hd] at h
+        have hf := frame_bic s wide rd rn rm h.1
+        obtain ⟨t, ht, hp, hf'⟩ := ih h.2 (exec (.bic wide rd rn rm) s)
         exact ⟨t, ht, hp.trans (hf.2.2 30 (by decide)), hf.trans hf'⟩
 
 end Arm2Lean
