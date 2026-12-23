@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+# Keep the imported RV modules on the same Lean ABI as this checkout.
+export ELAN_TOOLCHAIN="$(cat lean-toolchain)"
 rev=674022be51a0ec34b43f199c234813b130b8546e
 rv=${RV2LEAN_DIR:-"$PWD/build/rv2lean"}
 if [ ! -d "$rv" ]; then
