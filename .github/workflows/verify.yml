@@ -35,6 +35,11 @@ jobs:
           python -m pip install capstone==5.0.9 pyelftools==0.33
       - name: Build the prover
         run: lake build Arm64.Prove CC2Lean checkproof
+      - name: Compare every instruction form with an emulator
+        run: |
+          python -m pip install unicorn==2.1.4
+          lake build a64vec
+          python tests/machine/vectors.py
       - name: Prove the example functions
         run: lake env python examples/functions/run.py
       - name: Contracts that try to fool the tool, start values of globals, limits

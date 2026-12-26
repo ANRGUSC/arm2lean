@@ -24,3 +24,8 @@ supportInterpreter = true
 name = "checkproof"
 root = "CheckMain"
 supportInterpreter = true
+
+# Single instructions in the model, for the comparison with an emulator
+[[lean_exe]]
+name = "a64vec"
+root = "VectorsMain"
