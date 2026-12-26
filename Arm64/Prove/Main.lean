@@ -637,6 +637,43 @@ theorem outs_cons {m : Mm} {n : Nat} {l : List Byte} {ms : List Mm} {b : List By
     List.zipWith (fun (m : Mm) (bs : List Byte) => mout bs.length m) (m :: ms) (b :: bs) = l :: ls := by
   subst hn h h'; rfl
 
+/-- By the truth table, for goals about few input bits. -/
+def byTruth (g : MVarId) : MetaM Bool := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  let mut hyps := #[]
+  let small ← smallBounds
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    unless ← isProp t do continue
+    if t.isAppOf ``Env.Ok || t.isForall && !t.isArrow then continue
+    hyps := hyps.push d.toExpr
+  let narrow := boundOf small
+  if ty.isConstOf ``False then
+    -- one of the facts contradicts the others
+    let xs := hyps.toList.reverse.take 6
+    for x in xs do
+      let t ← instantiateMVars (← inferType x)
+      let some h ← truthProve (mkNot t) (hyps.filter (· != x)) narrow | continue
+      let h := mkApp h x
+      g.assign (← mkAuxTheorem ty h (zetaDelta := true))
+      return true
+    return false
+  let h? ← truthProve ty hyps narrow
+  let h? ← if h?.isSome then pure h? else do
+    -- a few bits too many
+    let xs ← smallVars ty
+    let ws ← xs.mapM fun x => do return ((← whnfR (← inferType x)).getAppArgs[0]!.nat?).getD 1000
+    let n := ws.foldl (· + ·) 0
+    if n ≤ 20 || n > 24 then return false
+    let some (x, w) := (xs.zip ws).foldl (init := none) fun (m : Option (Expr × Nat)) p => if (m.map (·.2)).getD 0 < p.2 then some p else m | return false
+    let _ := w
+    truthSplit ty x (n - (if n > 22 then 19 else 18))
+  let some h := h? | return false
+  let h ← mkAuxTheorem ty h (zetaDelta := true)
+  g.assign h
+  return true
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -706,7 +743,21 @@ elab "a64_post" : tactic => do
       evalTactic (← `(tactic| (first | exact True.intro | (simp only [roOk, List.drop_succ_cons, List.drop_zero, List.length_nil, List.length_cons, forall_const, reduceCtorEq, false_implies, Mm.get, implies_true, and_true, Nat.zero_add, Bool.true_eq_false]))))
     left := left ++ (← getUnsolvedGoals)
   setGoals left
-  evalTactic (← `(tactic| any_goals simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+  let mut rest := []
+  for g in ← getGoals do
+    a64Log fun _ => return s!"post goal {← ppGoal g}"
+    setGoals [g]
+    -- about few input bits: evaluated as it stands, what the contract computes is not unfolded into one term
+    let vs := (collectFVars {} (← instantiateMVars (← g.getType))).fvarIds
+    let ws ← g.withContext <| vs.mapM fun v => do return (tyWidth? (← whnfR (← v.getType))).getD 1000
+    let n := ws.foldl (· + ·) 0
+    if n > 0 && n ≤ 24 then if ← byTruth g then continue
+    try evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+    catch ex =>
+      a64Log fun _ => return s!"post: {← ex.toMessageData.toString}"
+      throw ex
+    rest := rest ++ (← getGoals)
+  setGoals rest
 
 /-- Four bytes that are the digits of a sum, as one word. -/
 theorem le4_more (b0 b1 b2 b3 : Byte) (r : Nat) : b0.toNat + 256 * (b1.toNat + 256 * (b2.toNat + 256 * (b3.toNat + 256 * r))) =
@@ -947,7 +998,7 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
     if let some (_, a, b) := ty.eq? then
       if (← widthOf? a).isSome then
         if let some h ← wireEq? a b then g.assign h; return
-    if ← truth g then return
+    if ← byTruth g then return
     if ← wordStep g then return
     let p ← (match ty.eq? with
       | some (α, a, b) => do
@@ -1028,42 +1079,6 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
           return
     throwError "not solved: {← ppGoal g}"
 where
-  /-- By the truth table, for goals about few input bits. -/
-  truth (g : MVarId) : X Bool := g.withContext do
-    let ty ← instantiateMVars (← g.getType)
-    let mut hyps := #[]
-    let small ← smallBounds
-    for d in ← getLCtx do
-      if d.isImplementationDetail then continue
-      let t ← instantiateMVars d.type
-      unless ← isProp t do continue
-      if t.isAppOf ``Env.Ok || t.isForall && !t.isArrow then continue
-      hyps := hyps.push d.toExpr
-    let narrow := boundOf small
-    if ty.isConstOf ``False then
-      -- one of the facts contradicts the others
-      let xs := hyps.toList.reverse.take 6
-      for x in xs do
-        let t ← instantiateMVars (← inferType x)
-        let some h ← truthProve (mkNot t) (hyps.filter (· != x)) narrow | continue
-        let h := mkApp h x
-        g.assign (← mkAuxTheorem ty h (zetaDelta := true))
-        return true
-      return false
-    let h? ← truthProve ty hyps narrow
-    let h? ← if h?.isSome then pure h? else do
-      -- a few bits too many
-      let xs ← smallVars ty
-      let ws ← xs.mapM fun x => do return ((← whnfR (← inferType x)).getAppArgs[0]!.nat?).getD 1000
-      let n := ws.foldl (· + ·) 0
-      if n ≤ 20 || n > 24 then return false
-      let some (x, w) := (xs.zip ws).foldl (init := none) fun (m : Option (Expr × Nat)) p => if (m.map (·.2)).getD 0 < p.2 then some p else m | return false
-      let _ := w
-      truthSplit ty x (n - (if n > 22 then 19 else 18))
-    let some h := h? | return false
-    let h ← mkAuxTheorem ty h (zetaDelta := true)
-    g.assign h
-    return true
   /-- A byte of a word against a digit of a number: the whole word is compared once. -/
   wordStep (g : MVarId) : X Bool := g.withContext do
     let some (_, l, r) := (← instantiateMVars (← g.getType)).eq? | return false

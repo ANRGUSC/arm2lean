@@ -954,6 +954,30 @@ end
     rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
     have h2 : x.clz.toNat < 64 := by have := BitVec.lt_def.1 h1; simpa using this
     simp; omega
+/-- The sign as a mask. -/
+theorem sign_mask {n : Nat} (x : BitVec (n + 1)) : x.sshiftRight n = if x.toInt < 0 then BitVec.allOnes (n + 1) else 0#(n + 1) := by
+  have hm : (x.toInt < 0) = (x.msb = true) := by rw [BitVec.msb_eq_toInt]; simp
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  rw [BitVec.getLsbD_sshiftRight]
+  simp only [show ¬ n + 1 ≤ i by omega, decide_false, Bool.not_false, Bool.true_and]
+  have hg : (if n + i < n + 1 then x.getLsbD (n + i) else x.msb) = x.msb := by
+    split
+    · next h => rw [show n + i = n by omega, BitVec.msb_eq_getLsbD_last]; rfl
+    · rfl
+  rw [hg]
+  by_cases h : x.msb = true
+  · rw [ite_eq_left (hm ▸ h), h, BitVec.getLsbD_allOnes]; simp [hi]
+  · rw [ite_eq_right (hm ▸ h)]; simp [h]
+@[a64_val] theorem and_sign32 (x y : Half) : y &&& x.sshiftRight 31 = if x.toInt < 0 then y else 0#32 := by
+  rw [show x.sshiftRight 31 = _ from sign_mask (n := 31) x]; split
+  · exact BitVec.and_allOnes
+  · exact BitVec.and_zero
+@[a64_val] theorem sign_and32 (x y : Half) : x.sshiftRight 31 &&& y = if x.toInt < 0 then y else 0#32 := by rw [BitVec.and_comm]; exact and_sign32 x y
+@[a64_val] theorem and_sign64 (x y : Word) : y &&& x.sshiftRight 63 = if x.toInt < 0 then y else 0#64 := by
+  rw [show x.sshiftRight 63 = _ from sign_mask (n := 63) x]; split
+  · exact BitVec.and_allOnes
+  · exact BitVec.and_zero
+@[a64_val] theorem sign_and64 (x y : Word) : x.sshiftRight 63 &&& y = if x.toInt < 0 then y else 0#64 := by rw [BitVec.and_comm]; exact and_sign64 x y
 /-- Leading zeros against a power of two. -/
 theorem clz_cases {w : Nat} (x : BitVec w) (k : Nat) (hk : k ≤ w) :
     (x.toNat < 2 ^ (w - k) ∧ k ≤ x.clz.toNat) ∨ (2 ^ (w - k) ≤ x.toNat ∧ x.clz.toNat < k) := by
