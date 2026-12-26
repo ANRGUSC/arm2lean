@@ -1,6 +1,6 @@
 name = "arm2lean"
 version = "0.1.0"
-defaultTargets = ["Arm2Lean", "Arm64"]
+defaultTargets = ["Arm2Lean", "Arm64", "CC2Lean"]
 
 [[lean_lib]]
 name = "Arm2Lean"
@@ -8,3 +8,7 @@ name = "Arm2Lean"
 # The full machine model, the call contract and the prover
 [[lean_lib]]
 name = "Arm64"
+
+# The frozen contracts say `import CC2Lean`
+[[lean_lib]]
+name = "CC2Lean"
