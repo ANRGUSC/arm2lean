@@ -113,6 +113,8 @@ partial def leaves (e : Expr) : Array Expr := match e.getAppFnArgs with
 def xorSorted (t : Expr) (w : Nat) (j? : Option Nat) : MetaM (Option (Nat × Expr)) := do
   let ls := leaves t
   if ls.size < 2 || ls.size > 8 then return none
+  -- words of one width need no change, and other rules know them as they are
+  unless ls.any (·.isAppOfArity ``BitVec.setWidth 3) && !ls.any (fun l => (wordLit? l).isSome) do return none
   let mut m := 1
   let mut xs : Array (Expr × Nat) := #[]
   for l in ls do
@@ -149,7 +151,7 @@ simproc_decl xorMod ((_ % _ : Nat)) := fun e => do
   let some w ← widthOf? t | return .continue
   let some c := b.nat? | return .continue
   let j := c.log2
-  unless c == 2 ^ j && 0 < j && j < w do return .continue
+  unless c == 2 ^ j && 8 ≤ j && j < w do return .continue
   let some (m, n) ← xorSorted t w (some j) | return .continue
   let some h ← wireEq? (bvSet j w t) (bvSet j m n) | return .continue
   let new := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit m) n
