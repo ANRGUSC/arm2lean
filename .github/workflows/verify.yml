@@ -13,7 +13,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y elan
           elan toolchain install "$(cat lean-toolchain)"
-      - run: bash check.sh
+      - run: |
+          sudo apt-get install -y clang-18 lld-18 python3-pyelftools
+          CLANG=clang-18 LLD=ld.lld-18 bash check.sh
       - run: bridge/sum.sh
       - run: bridge/lnsym.sh
   replay:
