@@ -863,6 +863,8 @@ theorem app_div {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat / 2 ^
   rw [toNat_app, Nat.add_comm, Nat.add_mul_div_right _ _ (Nat.two_pow_pos m), Nat.div_eq_of_lt x.isLt, Nat.zero_add]
 theorem app_mod {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat % 2 ^ m = x.toNat := by
   rw [toNat_app, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt x.isLt]
+theorem app_mod_low {k m j : Nat} (y : BitVec k) (x : BitVec m) (h : j ≤ m) : (y ++ x).toNat % 2 ^ j = x.toNat % 2 ^ j := by
+  rw [← app_mod y x, Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 h)]
 theorem app_shr {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat >>> m = y.toNat := by
   rw [Nat.shiftRight_eq_div_pow, app_div]
 /-- The parts of a number that is two words. -/
@@ -878,6 +880,13 @@ simproc_decl appDiv ((_ / _ : Nat)) := fun e => do
   appPart ``app_div e a b true
 simproc_decl appMod ((_ % _ : Nat)) := fun e => do
   let_expr HMod.hMod _ _ _ _ a b := e | return .continue
+  if let (``BitVec.toNat, #[_, v]) := a.getAppFnArgs then
+    if let (some (k, m, y, x), some c) := (appParts? v, b.nat?) then
+      let j := c.log2
+      if 0 < c && c == 2 ^ j && j < m then
+        let new ← mkAppM ``HMod.hMod #[mkApp2 (mkConst ``BitVec.toNat) (mkNatLit m) x, b]
+        let h := mkApp6 (mkConst ``app_mod_low) (mkNatLit k) (mkNatLit m) (mkNatLit j) y x (← leDec j m)
+        return .visit { expr := new, proof? := some (mkExpectedPropHint h (← mkEq e new)) }
   appPart ``app_mod e a b true
 simproc_decl appShr ((_ >>> _ : Nat)) := fun e => do
   let_expr HShiftRight.hShiftRight _ _ _ _ a b := e | return .continue
