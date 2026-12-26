@@ -770,6 +770,24 @@ def explicitLists (g : MVarId) : MetaM (Option (MVarId × Array FVarId)) := g.wi
     return m.mvarId!
   return some (cur, out)
 
+/-- Facts `∀ x < k, P x` about explicit lists, once for each `x`. -/
+def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
+  let mut g := g
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let .forallE _ (.const ``Nat _) (.forallE _ c p _) _ ← instantiateMVars d.type | continue
+    let (``LT.lt, #[_, _, .bvar 0, k]) := c.getAppFnArgs | continue
+    let some k := natLit? k | continue
+    if k > 64 || p.hasLooseBVar 0 || (p.find? (·.isAppOf ``List.cons)).isNone then continue
+    for i in [0:k] do
+      let h := mkApp2 d.toExpr (mkNatLit i) (mkApp3 (mkConst ``Nat.le_of_ble_eq_true) (mkNatLit (i + 1)) (mkNatLit k) (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
+      let (h', g') ← (← g.assert `hx ((p.lowerLooseBVars 1 1).instantiate1 (mkNatLit i)) h).intro1P
+      g := g'
+      out := out.push h'
+    g ← try g.clear d.fvarId catch _ => pure g
+  return (g, out)
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -864,6 +882,13 @@ elab "a64_post" : tactic => do
           if (← getGoals).isEmpty then break
           let hS ← (← getMainGoal).withContext <| Lean.Elab.Term.exprToSyntax (mkFVar h)
           try simpAt (some hS) catch _ => pure ()
+        unless (← getGoals).isEmpty do
+          let (g, hs) ← allBelow (← getMainGoal)
+          replaceMainGoal [g]
+          for h in hs do
+            if (← getGoals).isEmpty then break
+            let hS ← (← getMainGoal).withContext <| Lean.Elab.Term.exprToSyntax (mkFVar h)
+            try simpAt (some hS) catch _ => pure ()
         unless (← getGoals).isEmpty do evalTactic (← `(tactic| a64_facts))
         unless (← getGoals).isEmpty do try simpPost catch _ => pure ()
     rest := rest ++ (← getGoals)
@@ -1081,10 +1106,15 @@ where
     | (``HMod.hMod, #[_, _, _, _, a, _]) => return a
     | _ => return i
 
+/-- Lengths of lists that contracts build. -/
+macro "a64_lengths" : tactic => `(tactic| try simp only [mout_length, splice_len, slice, flat_len, bytes_length, List.length_take, List.length_drop, List.length_map, List.length_range, List.length_reverse, List.length_append, List.length_cons, List.length_nil, List.length_replicate, List.length_zipWith, List.length_zip, List.length_mapIdx, List.length_zipIdx, List.length_set, List.length_modify, List.length_ofFn])
+
 /-- Close a goal about values. -/
 partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
   a64Log fun _ => return s!"{← IO.monoMsNow} value {depth} {((toString (← ppExpr (← instantiateMVars (← g.getType)))).replace "\n" " ").take 160}"
   let g ← (do let (_, g) ← g.intros; return g : MetaM MVarId)
+  let some g ← g.withContext (do
+    if depth > 0 && (← getLCtx).any fun d => !d.isImplementationDetail && d.type.isAppOfArity ``And 2 then splitFacts g else return some g) | return
   let ty0 ← instantiateMVars (← g.getType)
   let some g ← (if ty0.isAppOf ``And || (ty0.find? fun e => e.isAppOf ``mout).isSome then pure (some g) else prepare g) | return
   g.withContext do
@@ -1159,6 +1189,27 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
     if !ty.hasFVar then
       if let some h ← observing? (m := MetaM) (decideChecked ty) then g.assign h; return
     a64Log fun _ => return s!"open: {← ppGoal g}"
+    if ty.isAppOfArity ``Not 1 && depth < 6 then
+      if (← getLCtx).any fun d => !d.isImplementationDetail && (d.type.not?.map (·.isAppOfArity ``And 2)).getD false then
+        let (_, g') ← g.intro `h
+        return ← solveValue g' (depth + 1)
+    -- a bitwise or of parts that depend on different inputs
+    if (ty.find? fun t => t.isAppOfArity ``HOr.hOr 6 || t.isConstOf ``False).isSome then
+      let gs ← script g (← `(tactic| try simp only [or_zero, or_zero', ext_or_zero, ext_or_zero', ext_or_one, ext_or_one', and_imp, not_and]))
+      if let [g'] := gs then
+        if (← instantiateMVars (← g'.getType)) == ty then
+          if ty.isConstOf ``False && depth < 6 then
+            for d in (← getLCtx).decls.toList.reduceOption.reverse do
+              if d.isImplementationDetail then continue
+              let some q := (← instantiateMVars d.type).not? | continue
+              unless q.isAppOfArity ``And 2 do continue
+              let m ← mkFreshExprSyntheticOpaqueMVar q
+              g'.assign (mkApp d.toExpr m)
+              return ← solveValue (← m.mvarId!.tryClear d.fvarId) (depth + 1)
+        else return ← solveValue g' (depth + 1)
+      else
+        for g in gs do solveValue g (depth + 1)
+        return
     if ty.isAppOfArity ``Or 2 then
       let (s1, s2) ← g.byCases ty.appFn!.appArg! `h
       s1.mvarId.assign (mkApp3 (mkConst ``Or.inl) ty.appFn!.appArg! ty.appArg! (mkFVar s1.fvarId))
@@ -1394,7 +1445,7 @@ where
     let #[l, off, new] := t.getAppArgs[1]!.getAppArgs | return g
     let p ← mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[off, ← mkAppM ``List.length #[new]], ← mkAppM ``List.length #[l]]
     let m ← mkFreshExprMVar p
-    let gs ← script m.mvarId! (← `(tactic| (try simp only [mout_length, splice_len, slice, flat_len, bytes_length, List.length_take, List.length_drop, List.length_map, List.length_range, List.length_reverse, List.length_append, List.length_cons, List.length_nil, List.length_replicate])))
+    let gs ← script m.mvarId! (← `(tactic| a64_lengths))
     for g in gs do
       let (r, _) ← (omegaProve (← g.getType)).run #[]
       let some h := r | throwError "bytes do not fit {p}"
@@ -1428,7 +1479,7 @@ where
     let m := a.appArg!
     let gs ← g.apply (mkConst ``mout_eq)
     let [g1, g2] := gs | throwError "mout_eq"
-    for g in ← script g1 (← `(tactic| (try simp only [mout_length, splice_len, slice, flat_len, bytes_length, List.length_take, List.length_drop, List.length_map, List.length_range, List.length_reverse, List.length_append, List.length_cons, List.length_nil, List.length_replicate]))) do
+    for g in ← script g1 (← `(tactic| a64_lengths)) do
       g.withContext do
         let (r, _) ← (omegaProve (← g.getType)).run #[]
         let some h := r | throwError "length {← ppGoal g}"
@@ -1460,7 +1511,7 @@ where
         g1.assign (← mkEqTrans h m)
         return m.mvarId!
       let g1 ← rwSplice g1
-      let gs ← script g1 (← `(tactic| ((try simp only [getD_flat, flat_len]); try simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, a64_val, bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])))
+      let gs ← script g1 (← `(tactic| ((try simp only [getD_flat, flat_len]); (try simp only [getD_append, getD_slice, getD_take, getD_drop, getD_replicate, getD_map_range, bytes_length, List.length_cons, List.length_nil, List.length_map, List.length_range, List.getD_cons_zero, List.getD_cons_succ, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLT, ↓reduceIte]); try simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, getD_map_range, a64_val, bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])))
       for g in gs do solveValue g depth
       gr := s2.mvarId
       away := away.insert o s2.fvarId
@@ -1481,7 +1532,7 @@ where
         return m.mvarId!
       c2 := c'
     gr ← rwSplice gr
-    let gs ← script gr (← `(tactic| ((try simp only [Mm.get]); (try simp only [List.getD_cons_zero, List.getD_cons_succ, getD_flat, getD_append, getD_slice, getD_take, getD_drop, List.length_reverse, bytes_length]); first | rfl | skip)))
+    let gs ← script gr (← `(tactic| ((try simp only [Mm.get]); (try simp only [List.getD_cons_zero, List.getD_cons_succ, getD_flat, getD_append, getD_slice, getD_take, getD_drop, getD_map_range, List.length_reverse, bytes_length]); first | rfl | skip)))
     for g in gs do solveValue g depth
 
 elab "a64_solve" : tactic => do
@@ -1509,6 +1560,9 @@ elab "a64_step" : tactic => do
     IO.eprintln s!"{← ppExpr w.pc} {t1 - t0} ms"
     replaceMainGoal ((r.getD #[]).toList ++ (← getGoals).drop 1)
 
+/-- An error is an error, not a `sorry`. -/
+elab "a64_last" : tactic => withoutRecover do evalTactic (← `(tactic| (a64_post <;> a64_solve)))
+
 elab "a64_run" : tactic => do
   let g ← getMainGoal
   let some w := wp? (noMData (← instantiateMVars (← g.getType))) | throwError "not a WP goal"
@@ -1524,7 +1578,7 @@ elab "a64_run" : tactic => do
        if xs.isEmpty then return #[g]
        return (← splitFor g (.vars xs)).getD #[g] : X (Array MVarId))
      let last (g : MVarId) : X Unit := do
-      let (gs, _) ← Elab.runTactic g (← `(tactic| first | (a64_post <;> a64_solve)))  -- `first`: an error is an error, not a `sorry`
+      let (gs, _) ← Elab.runTactic g (← `(tactic| a64_last))
       unless gs.isEmpty do throwError "open goals"
      for g in gs do
       let saved ← Meta.saveState

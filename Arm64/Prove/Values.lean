@@ -1140,6 +1140,21 @@ simproc_decl iteStep (ite _ _ _) := fun e => do
   let some (_, _, new) := (← inferType r).eq? | return .continue
   return .visit { expr := new, proof? := mkExpectedPropHint r (← mkEq e new) }
 
+/-! A bitwise or is 0 when all parts are. -/
+section
+variable {w s n : Nat} (x y : BitVec w)
+theorem or_zero : (x ||| y = 0#w) = (x = 0#w ∧ y = 0#w) := by simp
+theorem or_zero' : (0#w = x ||| y) = (x = 0#w ∧ y = 0#w) := (propext eq_comm).trans (or_zero x y)
+theorem ext_or_zero : ((x ||| y).extractLsb' s n = 0#n) = (x.extractLsb' s n = 0#n ∧ y.extractLsb' s n = 0#n) := by
+  rw [show (x ||| y).extractLsb' s n = x.extractLsb' s n ||| y.extractLsb' s n by
+    apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi], or_zero]
+theorem ext_or_zero' : (0#n = (x ||| y).extractLsb' s n) = (x.extractLsb' s n = 0#n ∧ y.extractLsb' s n = 0#n) := (propext eq_comm).trans (ext_or_zero x y)
+theorem bit_one (z : BitVec 1) : (z = 1#1) = ¬ z = 0#1 := by
+  rcases BitVec.eq_zero_or_eq_one z with h | h <;> subst h <;> simp
+theorem ext_or_one : ((x ||| y).extractLsb' s 1 = 1#1) = ¬ (x.extractLsb' s 1 = 0#1 ∧ y.extractLsb' s 1 = 0#1) := by rw [bit_one, ext_or_zero]
+theorem ext_or_one' : (1#1 = (x ||| y).extractLsb' s 1) = ¬ (x.extractLsb' s 1 = 0#1 ∧ y.extractLsb' s 1 = 0#1) := (propext eq_comm).trans (ext_or_one x y)
+end
+
 /-- The sign as a mask. -/
 theorem sign_mask {n : Nat} (x : BitVec (n + 1)) : x.sshiftRight n = if x.toInt < 0 then BitVec.allOnes (n + 1) else 0#(n + 1) := by
   have hm : (x.toInt < 0) = (x.msb = true) := by rw [BitVec.msb_eq_toInt]; simp

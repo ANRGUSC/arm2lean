@@ -116,6 +116,11 @@ partial def asSum (prove : Expr → MetaM (Option Expr)) (x : Expr) (fuel : Nat 
     let some x' ← tStep? x | return none
     asSum prove x' (fuel - 1)
 
+theorem ite_eq_left_side {α : Type} {c : Prop} [Decidable c] (a b d : α) : ((if c then a else b) = d) = if c then a = d else b = d := by split <;> rfl
+theorem eq_comm' {α : Type} (a b : α) : (a = b) = (b = a) := propext ⟨Eq.symm, Eq.symm⟩
+theorem some_none {α : Type} (x : α) : (some x = none) = False := by simp
+theorem none_some {α : Type} (x : α) : (none = some x) = False := by simp
+
 mutual
 partial def rNat (e : Expr) : TM Nat := do
   let e := e.consumeMData
@@ -187,6 +192,8 @@ where
     | (``HDiv.hDiv, #[_, _, _, _, a, b]) =>
       match ← closedNat? b with
       | some n =>
+        if let (``HDiv.hDiv, #[_, _, _, _, x, c]) := a.getAppFnArgs then
+          if (← closedNat? c).isSome then return ← viaEq e (mkApp3 (mkConst ``Nat.div_div_eq_div_mul) x c b)
         let some k := log2? n | throwError "div {e}"
         if let some (u, c, j, r, h, hl) ← asSum (← get).prove a then
           if j ≤ k then
@@ -346,6 +353,16 @@ where
       if t.isProp then return ← binP .piff a b e
       if t.isConstOf ``Int then
         if a.isAppOf ``BitVec.toInt && b.isAppOf ``BitVec.toInt then return ← viaEq e (← mkAppM ``tint_eq #[a.appArg!, b.appArg!])
+      if t.isAppOfArity ``Option 1 then
+        -- a value that may be missing
+        match a.getAppFnArgs, b.getAppFnArgs with
+        | (``ite, #[_, p, inst, x, y]), _ => return ← viaEq e (← mkAppOptM ``ite_eq_left_side #[none, some p, some inst, some x, some y, some b])
+        | _, (``ite, _) => return ← viaEq e (← mkAppOptM ``eq_comm' #[none, some a, some b])
+        | (``Option.none, _), (``Option.none, _) => return ← viaEq e (← mkAppM ``eq_self #[a])
+        | (``Option.some, #[_, x]), (``Option.none, _) => return ← viaEq e (← mkAppM ``some_none #[x])
+        | (``Option.none, _), (``Option.some, #[_, x]) => return ← viaEq e (← mkAppM ``none_some #[x])
+        | (``Option.some, #[_, x]), (``Option.some, #[_, y]) => return ← viaEq e (← mkAppM ``Option.some.injEq #[x, y])
+        | _, _ => throwError "equation {e}"
       unless t.isConstOf ``Bool do throwError "equation {e}"
       if b.isConstOf ``false then return ← viaEq e (← mkAppM ``eq_ff #[a])
       unless b.isConstOf ``true do return ← viaEq e (← mkAppM ``bool_eq #[a, b])
@@ -410,7 +427,14 @@ where
       let saved ← get
       try hs := hs.push (← rProp (← instantiateMVars (← inferType h)), h) catch _ => set saved
     return (g, hs)
-  let r ← try some <$> act.run { narrow, limit := maxBits, prove := fun p => if maxBits ≤ 16 then return none else truthProve p #[] narrow 16 } catch ex => do
+  let r ← try some <$> act.run { narrow, limit := maxBits, prove := fun p => do
+    if maxBits ≤ 16 then return none
+    if let some h ← truthProve p #[] narrow 16 then return some h
+    let vs := (collectFVars {} (← instantiateMVars p)).fvarSet
+    let near ← hyps.filterM fun h => do
+      let ws := (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds
+      return ws.size > 0 && ws.all vs.contains
+    if near.isEmpty then return none else truthProve p near narrow 16 } catch ex => do
     a64Log fun _ => return s!"tt: {← ex.toMessageData.toString}"
     pure none
   let some ((g, hs), st) := r | return none
