@@ -17,7 +17,7 @@ def build(name, tmp):
     else:
         sp.run([os.environ.get('CLANG', '/usr/bin/clang'), '-Os', '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-mgeneral-regs-only',
                 '--target=aarch64-unknown-none-elf', '-c', D / 'src/small.c', '-o', o], check=True)
-    sp.run([os.environ.get('LLD', 'ld.lld'), '-static', '--gc-sections', '--build-id=none', '-T', ROOT / 'bench/image.ld', '-e', name, '-u', name,
+    sp.run([os.environ.get('LLD', 'ld.lld'), '-static', '--gc-sections', '--build-id=none', '-z', 'max-page-size=4096', '-T', ROOT / 'bench/image.ld', '-e', name, '-u', name,
             o, '-o', D / f'elf/{name}.elf'], check=True)
 
 

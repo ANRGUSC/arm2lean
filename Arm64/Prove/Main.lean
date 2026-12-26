@@ -589,8 +589,10 @@ elab "a64_init" : tactic => do
     unless i == n - 1 do evalTactic (← `(tactic| replace $hargs := And.right $hargs))
     eqs := eqs.push hi
   evalTactic (← `(tactic| rw [regs_eta $r]))
-  evalTactic (← `(tactic| simp only [$[$eqs:ident],*, $hsp:ident, $hlr:ident]))
-  evalTactic (← `(tactic| clear $hargs $hsp $hlr))
+  let known := eqs ++ #[hsp, hlr]
+  evalTactic (← `(tactic| simp only [$[$known:ident],*]))
+  evalTactic (← `(tactic| clear $hsp $hlr))
+  evalTactic (← `(tactic| try clear $hargs))
   for h in eqs do evalTactic (← `(tactic| clear $h))
   let hbd := mkIdent `hbd
   evalTactic (← `(tactic| have $hbd := Env.Ok.bounds $hE))

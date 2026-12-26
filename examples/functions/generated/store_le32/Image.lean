@@ -4,7 +4,7 @@ namespace Proof.Image
 open Arm64.Machine
 
 def image : Image where
-  sha256 := "209a8aba27911127c1aaf886504f8f99604c000512dcefe9eb557c93c09ad145"
+  sha256 := "ea5ae05384a11eda6bc9c25938ef30d2199947eb022059f2885731564cf0e2a7"
   entry := 0x10000000#64
   code := [⟨0x10000000#64, 28, [0xd65f03c054ffff8138001409f100811f910021081ac82429aa1f03e8]⟩]
   data := []
