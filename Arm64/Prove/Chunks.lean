@@ -530,7 +530,7 @@ partial def sites (cfg : Config) (stop : Word) (most : Nat) (s : State) (T : Std
   match i? with
   | none => none
   | some (i, k) => match exec cfg i s with
-    | .next t => collect t.r 33 [] fun l => sites cfg stop (most - 1) { t with r := fun i => BitVec.ofNat 64 (nth l i.val) } (T.insert s.pc.toNat (i, k))
+    | .next t => let l := collect t.r 33 [] id; sites cfg stop (most - 1) { t with r := fun i => BitVec.ofNat 64 (nth l i.val) } (T.insert s.pc.toNat (i, k))
     | _ => none
 
 /-- The states after every `len` steps up to the return address, and the instructions. -/
