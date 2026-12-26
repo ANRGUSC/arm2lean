@@ -215,7 +215,13 @@ def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
     unless settled || (t.find? isLit).isSome do continue
     let cx ← read
     let (c, procs) := if settled then (cx.sctx, cx.procs) else (c, procs)
-    let some (_, g') ← g.withContext (do return (← applySimpResultToLocalDecl g d.fvarId (← simp t c procs).1 false)) | return none
+    let r ← g.withContext do return (← simp t c procs).1
+    if r.expr.isConstOf ``False then
+      g.withContext do
+        let h ← match r.proof? with | some p => mkEqMP p d.toExpr | none => pure (mkExpectedPropHint d.toExpr r.expr)
+        g.assign (← mkFalseElim (← g.getType) h)
+      return none
+    let some (_, g') ← g.withContext (applySimpResultToLocalDecl g d.fvarId r false) | return none
     g := g'
   return some g
 
@@ -337,13 +343,17 @@ where
       (`r', r'), (`f', f'), (`C', C'), (`hr, hr), (`hf, hf), (`hC, hC), (`h, m)])
     return some m.mvarId!
 
-/-- Facts without variables say nothing. -/
-def dropClosed (g : MVarId) : MetaM MVarId := g.withContext do
+/-- Facts without variables say nothing, unless they are false: then `none`, and the goal is done. -/
+def dropClosed (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   let mut g := g
   for d in (← getLCtx).decls.toList.reduceOption.reverse do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     if !t.hasFVar && !t.hasMVar && (← isProp t) then
+      if t != mkConst ``True then
+        if let some h ← observing? (if t.isConstOf ``False then return mkConst ``not_false else decideChecked (mkNot t)) then
+          g.withContext do g.assign (← mkFalseElim (← g.getType) (if t.isConstOf ``False then d.toExpr else mkApp h d.toExpr))
+          return none
       if let some g' ← observing? (g.clear d.fvarId) then g := g'
   return g
 
@@ -420,7 +430,7 @@ def splitFor (g : MVarId) (wt : Want) : X (Option (Array MVarId)) := g.withConte
               continue
             | _ => pure ()
             let (s1, s2) ← g.byCases p `h
-            if let some a ← absorb s1.mvarId s1.fvarId then out := out.push (← dropClosed a)
+            if let some a ← absorb s1.mvarId s1.fvarId then if let some a ← dropClosed a then out := out.push a
             g := s2.mvarId
           -- the rest is impossible
           g.withContext do
@@ -1745,6 +1755,9 @@ elab "a64_run" : tactic => do
        if xs.isEmpty then return #[g]
        return (← splitFor g (.vars xs)).getD #[g] : X (Array MVarId))
      let last (g : MVarId) : X Unit := do
+      -- a path that was left open without a proof may be impossible
+      if let some h := (← g.withContext (refuteFacts.run #[])).1 then
+        return ← g.withContext do g.assign (← mkFalseElim (← g.getType) h)
       let (gs, _) ← Elab.runTactic g (← `(tactic| a64_last))
       unless gs.isEmpty do throwError "open goals"
      for g in gs do
