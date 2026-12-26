@@ -445,4 +445,71 @@ theorem EX.ldrTab (hE : E.Ok img G) {sz k' rt a} {k i : Word} {n : Nat} (hsp : i
   simp only [BitVec.ofNat_toNat, BitVec.setWidth_eq] at h2
   exact EX.ldrCode hE hsp hea h2 rfl h
 
+/-! ### Acquire, release and exclusive accesses -/
+
+/-- `EX` for an instruction that changes the exclusive monitor. -/
+def EXmon (E : Env) (G : List Seg) (i : Instr) (r : Reg → Word) (pc : Word) (f : Flags)
+    (C : List Mm) (Q : (Reg → Word) → List Mm → Prop) : Prop :=
+  ∀ m, Rep E G C m → ∃ x r' pc' f' C' m', exec E.cfg i (St E.σ r pc f m) = .next (St (E.mon x).σ r' pc' f' m') ∧
+    Rep E G C' m' ∧ WP (E.mon x) G r' pc' f' C' Q
+
+theorem WP.exMon (hE : E.Ok img G) {i} (hi : instr img pc = some i) (h : EXmon E G i r pc f C Q) : WP E G r pc f C Q :=
+  WP.stepMon hE hi h
+
+theorem not_spBad {rn : Reg} (h : isSp (.off rn 0) = true → (r 31).toNat % 16 = 0) {m} : spBad rn (St E.σ r pc f m) = false :=
+  not_bad (a := .off rn 0) h
+
+theorem seg_al {g : Seg} {off n : Nat} (h2 : n ∣ 2 ^ 64) (h : g.1.toNat % n = 0) (h' : off % n = 0) : (g.at off).toNat % n = 0 := by
+  simp only [Seg.at, BitVec.toNat_add, BitVec.toNat_ofNat, Nat.add_mod_mod]
+  rw [Nat.mod_mod_of_dvd _ h2, Nat.add_mod, h, h']; simp
+
+theorem size_dvd (sz : Size) : sz.bytes ∣ 2 ^ 64 := by cases sz <;> decide
+
+theorem EX.ldar (hE : E.Ok img G) {sz rt rn} {k off : Nat} {g : Seg} {c : Mm} {v : Word} (hG : G[k]? = some g) (hC : C[k]? = some c)
+    (hsp : isSp (.off rn 0) = true → (r 31).toNat % 16 = 0)
+    (hea : r rn = g.at off) (hn : off + sz.bytes ≤ g.2) (hal : g.1.toNat % sz.bytes = 0) (hal' : off % sz.bytes = 0) (hv : c.load sz off = v)
+    (h : WP E G (st r rt v) (pc + 4) f C Q) :
+    EX E G (.ldar false sz rt rn) r pc f C Q := by
+  intro m hm
+  refine ⟨_, _, _, _, m, ?_, hm, h⟩
+  simp only [exec, not_spBad hsp, show (St E.σ r pc f m).r rn = g.at off from hea, load_seg hE hm hG hC hn, hv, seg_al (size_dvd sz) hal hal',
+    ne_eq, not_true_eq_false, Bool.false_eq_true, ↓reduceIte, st_set]; rfl
+
+theorem EX.stlr (hE : E.Ok img G) {sz rt rn} {k off : Nat} {g : Seg} {c : Mm} (hG : G[k]? = some g) (hC : C[k]? = some c)
+    (hsp : isSp (.off rn 0) = true → (r 31).toNat % 16 = 0)
+    (hea : r rn = g.at off) (hn : off + sz.bytes ≤ g.2) (hal : g.1.toNat % sz.bytes = 0) (hal' : off % sz.bytes = 0)
+    (h : WP E G r (pc + 4) f (C.set k (.wr off sz (gt r rt) c)) Q) :
+    EX E G (.stlr sz rt rn) r pc f C Q := by
+  intro m hm
+  obtain ⟨m', h1, h2⟩ := store_seg (r := r) (pc := pc) (f := f) hE hm (gt r rt) hG hC hn
+  refine ⟨_, _, _, _, m', ?_, h2, h⟩
+  simp only [exec, not_spBad hsp, show (St E.σ r pc f m).r rn = g.at off from hea, st_get, h1, seg_al (size_dvd sz) hal hal',
+    ne_eq, not_true_eq_false, Bool.false_eq_true, ↓reduceIte]; rfl
+
+theorem EXmon.ldxr (hE : E.Ok img G) {sz rt rn} {k off : Nat} {g : Seg} {c : Mm} {v : Word} (hG : G[k]? = some g) (hC : C[k]? = some c)
+    (hsp : isSp (.off rn 0) = true → (r 31).toNat % 16 = 0)
+    (hea : r rn = g.at off) (hn : off + sz.bytes ≤ g.2) (hal : g.1.toNat % sz.bytes = 0) (hal' : off % sz.bytes = 0) (hv : c.load sz off = v)
+    (h : WP (E.mon (some (g.at off, sz.bytes))) G (st r rt v) (pc + 4) f C Q) :
+    EXmon E G (.ldar true sz rt rn) r pc f C Q := by
+  intro m hm
+  refine ⟨_, _, _, _, _, m, ?_, hm, h⟩
+  simp only [exec, not_spBad hsp, show (St E.σ r pc f m).r rn = g.at off from hea, load_seg hE hm hG hC hn, hv, seg_al (size_dvd sz) hal hal',
+    ne_eq, not_true_eq_false, Bool.false_eq_true, ↓reduceIte, st_set]; rfl
+
+/-- A store-exclusive to the address of the open load-exclusive succeeds. -/
+theorem EXmon.stxr (hE : E.Ok img G) {sz rs rt rn} {k off : Nat} {g : Seg} {c : Mm} (hG : G[k]? = some g) (hC : C[k]? = some c)
+    (hsp : isSp (.off rn 0) = true → (r 31).toNat % 16 = 0)
+    (hea : r rn = g.at off) (hn : off + sz.bytes ≤ g.2) (hal : g.1.toNat % sz.bytes = 0) (hal' : off % sz.bytes = 0)
+    (hx : E.σ.excl = some (g.at off, sz.bytes))
+    (h : WP (E.mon none) G (st r rs 0) (pc + 4) f (C.set k (.wr off sz (gt r rt) c)) Q) :
+    EXmon E G (.stxr sz rs rt rn) r pc f C Q := by
+  intro m hm
+  obtain ⟨m', h1, h2⟩ := store_seg (r := r) (pc := pc) (f := f) hE hm (gt r rt) hG hC hn
+  refine ⟨_, _, _, _, _, m', ?_, h2, h⟩
+  simp only [exec, not_spBad hsp, show (St E.σ r pc f m).r rn = g.at off from hea, show (St E.σ r pc f m).excl = _ from hx, st_get, h1,
+    seg_al (size_dvd sz) hal hal', ne_eq, not_true_eq_false, Bool.false_eq_true, ↓reduceIte, st_set]; rfl
+
+theorem EXmon.clrex (h : WP (E.mon none) G r (pc + 4) f C Q) : EXmon E G .clrex r pc f C Q :=
+  fun m hm => ⟨_, _, _, _, _, m, rfl, hm, h⟩
+
 end Arm64.Prove

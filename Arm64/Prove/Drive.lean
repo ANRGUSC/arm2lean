@@ -1232,7 +1232,8 @@ def evS (w : WPv) (raw : Expr) : Y (Expr × Expr) := do
   | none => return (r.expr, h)
   | some p => return (r.expr, mkApp6 (mkConst ``Eq.trans [1]) (← inferType raw) raw e r.expr h p)
 
-def findOk (E : Expr) : MetaM Expr := do
+partial def findOk (E : Expr) : MetaM Expr := do
+  if E.isAppOfArity ``Env.mon 2 then return ← mkAppM ``Env.Ok.mon #[← findOk E.appFn!.appArg!, E.appArg!]
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     match d.type.getAppFnArgs with
@@ -1397,7 +1398,9 @@ def spProof (w : WPv) (a : Addr) : Y Expr := do
   let some h := h? | throwError "SP is not shown to be a multiple of 16"
   withLocalDeclD `h (← mkEq isE (mkConst ``true)) fun x => do mkLambdaFVars #[x] (← mkExpectedTypeHint h claim)
 
-def isStop (e E : Expr) : Bool := e == mkApp (mkConst ``Env.stop) E
+/-- The environment without the state of the exclusive monitor. -/
+partial def bareEnv (E : Expr) : Expr := if E.isAppOfArity ``Env.mon 2 then bareEnv E.appFn!.appArg! else E
+def isStop (e E : Expr) : Bool := e == mkApp (mkConst ``Env.stop) (bareEnv E)
 
 /-- Target of an indirect jump, with the proof. -/
 def jump (w : WPv) (rn : Reg) : Y (Expr × Expr) := do
@@ -1546,8 +1549,32 @@ def exProof (hE : Expr) (w : WPv) (i : Instr) : Y Expr := do
     let bytesE := mkApp (mkConst ``Size.bytes) (toExpr sz)
     let hn ← ty (← mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[s.off, ← mkAppM ``HMul.hMul #[mkNatLit 2, bytesE]], s.size]) (args.lookup `hn).get!
     rule ``EX.stp w (nm ++ [(`hn, hn)] ++ args)
+  | .ldar ex sz rt rn => do
+    let (args, s) ← atomicArgs sz rn
+    let (v, hv) ← loadVal w s sz s.off s.offN
+    rule (if ex then ``EXmon.ldxr else ``EX.ldar) w (args ++ [(`rt, toExpr rt), (`v, v), (`hv, hv)])
+  | .stlr sz rt rn => rule ``EX.stlr w ((← atomicArgs sz rn).1 ++ [(`rt, toExpr rt)])
+  | .stxr sz rs rt rn => do
+    let (args, s) ← atomicArgs sz rn
+    let x ← mkAppM ``Option.some #[← mkAppM ``Prod.mk #[mkApp2 (mkConst ``Seg.at) s.g s.off, mkApp (mkConst ``Size.bytes) (toExpr sz)]]
+    unless w.E.isAppOfArity ``Env.mon 2 && (← isDefEq w.E.appArg! x) do throwError "store-exclusive without its load-exclusive"
+    rule ``EXmon.stxr w (args ++ [(`rs, toExpr rs), (`rt, toExpr rt), (`hx, ← mkEqRefl x)])
+  | .clrex => rule ``EXmon.clrex w []
   | _ => throwError "no rule for {repr i}"
 where
+  /-- Segment, offset and alignment of an access whose address must be a multiple of its size. -/
+  atomicArgs (sz : Size) (rn : Reg) : Y (List (Name × Expr) × SegAt) := do
+    let (x, _) ← resolve w (mkApp w.r (toExpr rn))
+    let .inr s := x | throwError "atomic access outside the segments"
+    let multiple (x : Expr) : Y Expr := do
+      if sz.bytes == 1 then return ← mkAppM ``Nat.mod_one #[x]
+      let p ← mkEq (← mkAppM ``HMod.hMod #[x, mkNatLit sz.bytes]) (mkNatLit 0)
+      if !p.hasFVar then return ← mkDecideProof p
+      let some h ← omegaProve p | want (.vars (← smallVars x)) m!"alignment not proved: {p}"
+      return h
+    let base ← mkAppM ``BitVec.toNat #[s.base]
+    return ([(`hE, hE), (`sz, toExpr sz), (`rn, toExpr rn), (`hsp, ← spProof w (.off rn 0)), (`hal, ← multiple base), (`hal', ← multiple s.off)]
+      ++ (← memArgs w s sz.bytes), s)
   cond (nT nF nS : Name) (nm : List (Name × Expr)) (P h : Expr) : Y Expr := do
     match ← decideP P with
     | .yes hp => rule nT w (nm ++ [(`hc, ← mkOfEqTrue (← mkEqTrans h hp))])
@@ -1608,7 +1635,8 @@ def stepWP (g : MVarId) (w : WPv) : X (Option (Array MVarId)) := g.withContext d
   modify fun st => { st with steps := st.steps + 1 }
   let act : Y Expr := do
     let h ← exProof hE w s.i
-    mkNamed ``WP.ex [(`E, w.E), (`img, (← read).imgE), (`G, w.G), (`r, w.r), (`pc, w.pc), (`f, w.f), (`C, w.C), (`Q, w.Q),
+    let mon := match s.i with | .ldar true .. | .stxr .. | .clrex => true | _ => false
+    mkNamed (if mon then ``WP.exMon else ``WP.ex) [(`E, w.E), (`img, (← read).imgE), (`G, w.G), (`r, w.r), (`pc, w.pc), (`f, w.f), (`C, w.C), (`Q, w.Q),
       (`hE, hE), (`i, toExpr s.i), (`hi, s.pf), (`h, h)]
   let (pf, new) ← act.run #[]
   if (← IO.getEnv "A64K").isSome then

@@ -226,14 +226,17 @@ run_cmd do
 def St (σ : State) (r : Reg → Word) (pc : Word) (f : Flags) (m : Mem) : State :=
   { σ with r := r, pc := pc, f := f, mem := m }
 
-/-- From this state the run reaches the return address with registers and memory that meet `Q`. -/
+/-- `E` with this state of the exclusive monitor. -/
+def Env.mon (E : Env) (x : Option (Word × Nat)) : Env := { E with σ := { E.σ with excl := x } }
+
+/-- From this state the run reaches the return address with registers and memory that meet `Q`. The exclusive monitor may be left in any state. -/
 def WP (E : Env) (G : List Seg) (r : Reg → Word) (pc : Word) (f : Flags) (C : List Mm)
     (Q : (Reg → Word) → List Mm → Prop) : Prop :=
-  ∀ m, Rep E G C m → ∃ n r' f' m' C', run E.cfg E.stop n (St E.σ r pc f m) = .done (St E.σ r' E.stop f' m') ∧
+  ∀ m, Rep E G C m → ∃ n r' f' m' C' x, run E.cfg E.stop n (St E.σ r pc f m) = .done (St (E.mon x).σ r' E.stop f' m') ∧
     Rep E G C' m' ∧ Q r' C'
 
 theorem WP.done {E G r f C Q} (h : Q r C) : WP E G r E.stop f C Q :=
-  fun m hm => ⟨0, r, f, m, C, run_stop _ _ _ rfl, hm, h⟩
+  fun m hm => ⟨0, r, f, m, C, E.σ.excl, run_stop _ _ _ rfl, hm, h⟩
 
 /-- The instruction at an address of the image. Computed by the kernel. -/
 def instr (img : Image) (a : Word) : Option Instr :=
@@ -258,8 +261,24 @@ theorem WP.step {E : Env} {img G} (hE : E.Ok img G) {r pc f C Q i}
     WP E G r pc f C Q := by
   intro m hm
   obtain ⟨r', pc', f', C', m', hs, hm', hw⟩ := h m hm
-  obtain ⟨n, r'', f'', m'', C'', hr, hR, hQ⟩ := hw m' hm'
+  obtain ⟨n, r'', f'', m'', C'', x, hr, hR, hQ⟩ := hw m' hm'
   obtain ⟨h1, h2⟩ := instr_at hE hi
-  exact ⟨n + 1, r'', f'', m'', C'', by rw [run_step h2 ((step_eq (s := St E.σ r pc f m) h1).trans hs)]; exact hr, hR, hQ⟩
+  exact ⟨n + 1, r'', f'', m'', C'', x, by rw [run_step h2 ((step_eq (s := St E.σ r pc f m) h1).trans hs)]; exact hr, hR, hQ⟩
+
+theorem Env.Ok.mon {E : Env} {img G} (h : E.Ok img G) (x) : (E.mon x).Ok img G := ⟨h.rom, h.code, h.ram, h.bound, h.apart, h.stop⟩
+theorem rep_mon {E : Env} {G C m} {x} (h : Rep E G C m) : Rep (E.mon x) G C m := ⟨h.len, h.seg, h.rest⟩
+theorem mon_rep {E : Env} {G C m} {x} (h : Rep (E.mon x) G C m) : Rep E G C m := ⟨h.len, h.seg, h.rest⟩
+
+/-- One instruction that changes the exclusive monitor. -/
+theorem WP.stepMon {E : Env} {img G} (hE : E.Ok img G) {r pc f C Q i}
+    (hi : instr img pc = some i)
+    (h : ∀ m, Rep E G C m → ∃ x r' pc' f' C' m', exec E.cfg i (St E.σ r pc f m) = .next (St (E.mon x).σ r' pc' f' m') ∧
+      Rep E G C' m' ∧ WP (E.mon x) G r' pc' f' C' Q) :
+    WP E G r pc f C Q := by
+  intro m hm
+  obtain ⟨x, r', pc', f', C', m', hs, hm', hw⟩ := h m hm
+  obtain ⟨n, r'', f'', m'', C'', y, hr, hR, hQ⟩ := hw m' (rep_mon hm')
+  obtain ⟨h1, h2⟩ := instr_at hE hi
+  exact ⟨n + 1, r'', f'', m'', C'', y, by rw [run_step h2 ((step_eq (s := St E.σ r pc f m) h1).trans hs)]; exact hr, mon_rep hR, hQ⟩
 
 end Arm64.Prove
