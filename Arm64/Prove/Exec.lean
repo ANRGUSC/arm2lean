@@ -58,6 +58,8 @@ structure ES where
   asked : Std.HashMap Expr Nat := {}
   loops : Bool := false
   nat : Std.HashMap FVarId (Expr × Array FVarId) := {}
+  /-- `simp` calls that occur often, elaborated once -/
+  ctxs : Std.HashMap Name (Simp.Context × Simp.SimprocsArray) := {}
 
 abbrev X := ReaderT Cx (StateRefT ES MetaM)
 
