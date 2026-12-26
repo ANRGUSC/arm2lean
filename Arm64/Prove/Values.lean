@@ -971,6 +971,29 @@ theorem clz_cases {w : Nat} (x : BitVec w) (k : Nat) (hk : k ≤ w) :
     by_cases h : k ≤ x.clz.toNat
     · exact .inl ⟨Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by omega) (by omega)), h⟩
     · exact .inr ⟨Nat.le_trans (Nat.pow_le_pow_right (by omega) (by omega)) hge, by omega⟩
+/-- Leading zeros of a number of `w` bits that is below `2 ^ k`. -/
+def clzN (w x : Nat) : Nat → Nat
+  | 0 => w
+  | k + 1 => if 2 ^ k ≤ x then w - (k + 1) else clzN w x k
+theorem clz_below {w : Nat} (x : BitVec w) : ∀ k, k ≤ w → x.toNat < 2 ^ k → x.clz.toNat = clzN w x.toNat k
+  | 0, _, h => by
+    rcases clz_cases x w (Nat.le_refl _) with ⟨_, h1⟩ | ⟨h1, _⟩
+    · have hw : w % 2 ^ w = w := Nat.mod_eq_of_lt Nat.lt_two_pow_self
+      have h2 : x.clz.toNat ≤ w := by have := BitVec.clz_le (x := x); simpa [BitVec.le_def, hw] using this
+      exact Nat.le_antisymm h2 h1
+    · rw [Nat.sub_self] at h1; omega
+  | k + 1, hk, h => by
+    unfold clzN; split
+    · next h3 =>
+      apply Nat.le_antisymm
+      · rcases clz_cases x (w - k) (Nat.sub_le ..) with ⟨h1, _⟩ | ⟨_, h1⟩
+        · rw [show w - (w - k) = k by omega] at h1; omega
+        · omega
+      · rcases clz_cases x (w - (k + 1)) (Nat.sub_le ..) with ⟨_, h1⟩ | ⟨h1, _⟩
+        · exact h1
+        · rw [show w - (w - (k + 1)) = k + 1 by omega] at h1; omega
+    · next h3 => exact clz_below x k (by omega) (by omega)
+theorem tn_clz {w : Nat} (x : BitVec w) : x.clz.toNat = clzN w x.toNat w := clz_below x w (Nat.le_refl _) x.isLt
 theorem pair_or (hi lo : Half) : hi.toNat <<< 32 ||| lo.toNat = hi.toNat * 4294967296 + lo.toNat := by
   rw [← Nat.shiftLeft_add_eq_or_of_lt lo.isLt, Nat.shiftLeft_eq]
 @[a64_val] theorem beq_word_false {w : Nat} (x y : BitVec w) : ((x == y) = false) = ¬ (x = y) := by simp

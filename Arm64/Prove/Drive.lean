@@ -382,7 +382,7 @@ def clzFacts (ps : List Expr) : MetaM (List Expr) := do
       if e.isAppOfArity ``BitVec.clz 2 && !e.hasLooseBVars && (e.appFn!.appArg!.nat?.getD 0) ≥ 32 then
         let x := e.appArg!
         let w := (e.appFn!.appArg!.nat?).getD 0
-        for k in [1, w / 4, w / 2, 3 * w / 4, w] do
+        for k in 1 :: (List.range (w / 8)).map (8 * · + 8) do
           let p := 2 ^ (w - k)
           let xn ← mkAppM ``BitVec.toNat #[x]; let cn ← mkAppM ``BitVec.toNat #[e]
           let h := mkApp4 (mkConst ``clz_cases) (mkNatLit w) x (mkNatLit k) (← leDec k w)

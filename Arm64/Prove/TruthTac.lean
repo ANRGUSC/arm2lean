@@ -235,6 +235,11 @@ where
       | (``HShiftRight.hShiftRight, #[_, t, _, _, a, n]) =>
         if (← whnfR t).isAppOf ``BitVec then viaEq e (← mkAppM ``tn_shr #[a, ← mkAppM ``BitVec.toNat #[n]]) else viaEq e (← mkAppM ``tn_shr #[a, n])
       | (``BitVec.sshiftRight, #[_, a, n]) => viaEq e (← mkAppM ``tn_asr #[a, n])
+      | (``BitVec.clz, #[_, a]) =>
+        let an ← mkAppM ``BitVec.toNat #[a]
+        let mut r := mkNatLit wn
+        for k in [0:wn] do r ← mkAppM ``ite #[← mkAppM ``LE.le #[mkNatLit (2 ^ k), an], mkNatLit (wn - (k + 1)), r]
+        viaEq e (mkExpectedPropHint (← mkAppM ``tn_clz #[a]) (← mkEq e r))
       | (``BitVec.rotateRight, #[_, a, n]) => viaEq e (← mkAppM ``tn_ror #[a, n])
       | (``BitVec.extractLsb', #[_, o, n, a]) => viaEq e (← mkAppM ``tn_ext #[a, o, n])
       | (``BitVec.setWidth, #[_, v, a]) => viaEq e (← mkAppM ``BitVec.toNat_setWidth #[v, a])

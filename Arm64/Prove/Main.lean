@@ -201,6 +201,20 @@ elab "a64_pre" : tactic => do
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
   fun e => h ⟨e ▸ hA, e⟩
 
+/-- Facts about a word that is known now: evaluate its number. -/
+def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
+  let mut g := g
+  let isLit (e : Expr) : Bool := e.isAppOfArity ``BitVec.toNat 2 && (wordLit? e.appArg!).isSome
+  let c := (← read).sctx.setSimpTheorems #[]
+  let procs := #[← Simp.getSimprocs]
+  for d in ← getLCtx do
+    if d.isImplementationDetail || !(← isProp d.type) then continue
+    let t ← instantiateMVars d.type
+    unless (t.find? isLit).isSome do continue
+    let some (_, g') ← g.withContext (do return (← applySimpResultToLocalDecl g d.fvarId (← simp t c procs).1 false)) | return none
+    g := g'
+  return some g
+
 /-- Use a new fact: substitute a variable, or rewrite the state with it. `none` if it settles the goal. -/
 partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := g.withContext do
   let P ← instantiateMVars (← h.getType)
@@ -231,7 +245,9 @@ partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := g.withContex
               return ← absorb g' h'
   if let some (_, a, b) := P.eq? then
     if (a.isFVar && !b.containsFVar a.fvarId!) || (b.isFVar && !a.containsFVar b.fvarId!) then
-      if let some g ← (observing? (m := MetaM) (subst g h) : MetaM _) then return ← renorm g none
+      if let some g ← (observing? (m := MetaM) (subst g h) : MetaM _) then
+        let some g ← renorm g none | return none
+        return ← evalFacts g
   let some g ← renorm g (some h) | return none
   let some g ← compact g h | return some g
   -- an input whose bounds have met is known
