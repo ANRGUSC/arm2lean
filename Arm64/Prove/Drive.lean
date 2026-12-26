@@ -446,6 +446,7 @@ def omegaProve (p : Expr) : Y (Option Expr) := do
   let r ← (do
     if let some r ← normal fs0 p then return some r
     if let some r ← core fs0 p then return some r
+    if let some r ← big fs0 p then return some r
     let mut fs := fs0
     let n0 := fs.length
     let (c, procs) ← natSimp
@@ -568,6 +569,29 @@ where
       | some k, _ | _, some k => k > 65536 && 2 ^ k.log2 != k
     | (``ite, #[.const ``Nat _, c, _, _, _]) => (c.find? fun x => x.nat? == some 4294967296 || x.nat? == some 18446744073709551616).isSome
     | _ => false).isSome
+  /-- As `core`, where each product with a large number is an unknown number with a bound. -/
+  big (fs : List Expr) (p : Expr) : MetaM (Option Expr) := do
+    let (c, procs) ← natSimp
+    let tys := (← simp p c procs).1.expr :: (← fs.mapM fun f => do instantiateMVars (← inferType f))
+    let mut ts : Array Expr := #[]
+    let mut hs := []
+    let mut todo := tys.toArray
+    let mut seen : Std.HashSet Expr := {}
+    while !todo.isEmpty do
+      let e := todo.back!; todo := todo.pop
+      if seen.contains e then continue
+      seen := seen.insert e
+      if let .app .. := e then
+        if let (``HMul.hMul, #[.const ``Nat _, _, _, _, a, b]) := e.getAppFnArgs then
+          let k := (a.nat? <|> b.nat?).getD 0
+          if k > 65536 && 2 ^ k.log2 != k && !e.hasLooseBVars then
+            ts := ts.push e
+            if let some (n, h) ← upper e then
+              hs := mkExpectedPropHint h (leE e (mkNatLit n)) :: hs
+            continue
+        todo := todo ++ e.getAppArgs
+    if ts.isEmpty || ts.size > 6 then return none
+    hidden ts.toList (hs ++ fs) p
   /-- As `core`, where the terms `ts` are unknown numbers. -/
   hidden (ts : List Expr) (fs : List Expr) (p : Expr) : MetaM (Option Expr) := do
     let (c, procs) ← natSimp

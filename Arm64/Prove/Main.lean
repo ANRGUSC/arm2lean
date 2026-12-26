@@ -342,6 +342,10 @@ def splitFor (g : MVarId) (wt : Want) : X (Option (Array MVarId)) := g.withConte
       let cands := match small[x]? with
         | some k => if k ≤ 7 then [(2 ^ k, false)] else none.toList
         | none => []
+      -- most often the word is not small at all
+      if cands.isEmpty && (← whnfR (← inferType x)).getAppArgs[0]?.bind natLit? != some 16 then
+        let (h?, _) ← (omegaProve (← mkAppM ``LT.lt #[← mkAppM ``BitVec.toNat #[x], mkNatLit 72])).run #[]
+        if h?.isNone then continue
       for (n, top) in if !cands.isEmpty then cands else [(2, false), (4, false), (8, false), (16, false), (16, true), (24, false), (40, false), (72, false)] do
         let nat ← mkAppM ``BitVec.toNat #[x]
         let some w := (← whnfR (← inferType x)).getAppArgs[0]? | continue
@@ -771,7 +775,36 @@ theorem le4_end (b0 b1 b2 b3 : Byte) : b0.toNat + 256 * (b1.toNat + 256 * (b2.to
   have := tn_app (b3 ++ b2 ++ b1) b0; have := tn_app (b3 ++ b2) b1; have := tn_app b3 b2
   simp only [Nat.reducePow] at *; omega
 
-/-- `omegaProve` after groups of four bytes were replaced by words, if the bytes do not occur alone. -/
+theorem ext_hi_half (v : BitVec 128) (o : Nat) (h : Nat.ble (o + 8) 64 = true) : v.extractLsb' (64 + o) 8 = (v.extractLsb' 64 64).extractLsb' o 8 := by
+  have := Nat.le_of_ble_eq_true h
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_extractLsb']
+  simp only [show o + i < 64 by omega, decide_true, Bool.true_and, Nat.add_assoc]
+theorem tn_app8 {n : Nat} (hi : BitVec n) (b : Byte) : (hi ++ b).toNat = 256 * hi.toNat + b.toNat := by rw [tn_app, Nat.mul_comm]
+theorem le8_end (b0 b1 b2 b3 b4 b5 b6 b7 : Byte) :
+    b0.toNat + 256 * (b1.toNat + 256 * (b2.toNat + 256 * (b3.toNat + 256 * (b4.toNat + 256 * (b5.toNat + 256 * (b6.toNat + 256 * b7.toNat)))))) =
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0 : BitVec 64).toNat := by
+  rw [show (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0 : BitVec 64).toNat = _ from tn_app8 (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1) b0,
+    tn_app8, tn_app8, tn_app8, tn_app8, tn_app8, tn_app8]; omega
+theorem le8_more (b0 b1 b2 b3 b4 b5 b6 b7 : Byte) (r : Nat) :
+    b0.toNat + 256 * (b1.toNat + 256 * (b2.toNat + 256 * (b3.toNat + 256 * (b4.toNat + 256 * (b5.toNat + 256 * (b6.toNat + 256 * (b7.toNat + 256 * r))))))) =
+    (b7 ++ b6 ++ b5 ++ b4 ++ b3 ++ b2 ++ b1 ++ b0 : BitVec 64).toNat + 18446744073709551616 * r := by
+  rw [← le8_end]; omega
+
+/-- Number of bytes that a word is put together from. -/
+partial def bytesIn (e : Expr) : Option Nat :=
+  let isB (e : Expr) : Bool := (e.isFVar || e.isAppOf ``List.getD)
+  match e.getAppFnArgs with
+  | (``HAppend.hAppend, #[_, _, _, _, a, d]) => if isB d then (bytesIn a).map (· + 1) else none
+  | _ => if isB e then some 1 else none
+
+/-- The same bytes with their widths as literals. -/
+partial def plainBytes (e : Expr) : Expr :=
+  match bytesIn e, e.getAppFnArgs with
+  | some n, (``HAppend.hAppend, #[_, _, _, _, a, d]) => if n ≥ 2 then bvAppend (8 * (n - 1)) 8 (plainBytes a) d else e
+  | _, _ => e
+
+/-- `omegaProve` after groups of four or eight bytes were replaced by words, if the bytes do not occur alone. -/
 def omegaWords (p : Expr) : Y (Option Expr) := do
   -- `x` as `b.toNat + 256 * r`
   let digit (x : Expr) : Option (Expr × Expr) :=
@@ -784,7 +817,13 @@ def omegaWords (p : Expr) : Y (Option Expr) := do
   let last (x : Expr) : Option Expr := match x.getAppFnArgs with
     | (``BitVec.toNat, #[w, b]) => if w.nat? == some 8 then some b else none
     | _ => none
-  let fold? (x : Expr) : Option Expr := do
+  let fold8? (x : Expr) : Option Expr := do
+    let (b0, x) ← digit x; let (b1, x) ← digit x; let (b2, x) ← digit x; let (b3, x) ← digit x
+    let (b4, x) ← digit x; let (b5, x) ← digit x; let (b6, x) ← digit x
+    match digit x with
+    | some (b7, r) => return mkAppN (mkConst ``le8_more) #[b0, b1, b2, b3, b4, b5, b6, b7, r]
+    | none => return mkAppN (mkConst ``le8_end) #[b0, b1, b2, b3, b4, b5, b6, ← last x]
+  let fold? (x : Expr) : Option Expr := fold8? x <|> do
     let (b0, x) ← digit x; let (b1, x) ← digit x; let (b2, x) ← digit x
     match digit x with
     | some (b3, r) => return mkAppN (mkConst ``le4_more) #[b0, b1, b2, b3, r]
@@ -800,22 +839,23 @@ def omegaWords (p : Expr) : Y (Option Expr) := do
     let r := r.headBeta
     pr ← mkEqTrans pr (mkExpectedPropHint h (← mkEq q r))
     q := r
-  let isB (e : Expr) : Bool := (e.isFVar || e.isAppOf ``List.getD)
-  let four (e : Expr) : Bool :=
-    match e.getAppFnArgs with
-    | (``HAppend.hAppend, #[_, _, _, _, abc, d]) => isB d && (match abc.getAppFnArgs with
-      | (``HAppend.hAppend, #[_, _, _, _, ab, c]) => isB c && (match ab.getAppFnArgs with
-        | (``HAppend.hAppend, #[_, _, _, _, a, b]) => isB a && isB b
-        | _ => false)
-      | _ => false)
-    | _ => false
+  q := q.replace fun e => if (bytesIn e).getD 0 ≥ 2 then some (plainBytes e) else none
+  let group (e : Expr) : Bool := bytesIn e == some 8 || bytesIn e == some 4
   let rec go (e : Expr) (fuel : Nat) (k : Expr → Y (Option Expr)) : Y (Option Expr) := do
-    match fuel, e.find? four with
+    match fuel, e.find? group with
     | fuel + 1, some w =>
       let ty ← inferType w
       withLocalDeclD `W ty fun x => do
-        let some h ← go (e.replace fun t => if t == w then some x else none) fuel k | return none
-        return some (mkApp (← mkLambdaFVars #[x] h) w)
+        let sub (e : Expr) := e.replace fun t => if t == w then some x else none
+        -- facts about the same word
+        let mut hs := #[]
+        for d in ← getLCtx do
+          if d.isImplementationDetail then continue
+          let t ← instantiateMVars d.type
+          if (t.find? (· == w)).isSome then if ← isProp t then hs := hs.push (sub t, d.toExpr)
+        withLocalDeclsD (hs.map fun (t, _) => (`h, fun _ => pure t)) fun ys => do
+          let some h ← go (sub e) fuel k | return none
+          return some (mkAppN (mkApp (← mkLambdaFVars (#[x] ++ ys) h) w) (hs.map (·.2)))
     | _, _ => k e
   let some h ← go q 20 omegaProve | return none
   return some (mkApp4 (mkConst ``Eq.mpr [0]) p q pr (mkExpectedPropHint h q))
@@ -1150,6 +1190,13 @@ where
       | (``BitVec.extractLsb', #[w, o, k, v]) =>
         let some ow := o.nat? | return false
         if (w.nat?.getD 0) < 32 || k.nat? != some 8 then return false
+        if w.nat? == some 128 && ow ≥ 64 then
+          -- the high half is a word of its own
+          let h := mkApp3 (mkConst ``ext_hi_half) v (mkNatLit (ow - 64)) (← litLe (ow - 64 + 8) 64)
+          let v' := mkApp4 (mkConst ``BitVec.extractLsb') (mkNatLit 128) (mkNatLit 64) (mkNatLit 64) v
+          let l' := mkApp4 (mkConst ``BitVec.extractLsb') (mkNatLit 64) (mkNatLit (ow - 64)) (mkNatLit 8) v'
+          pure (v', ow - 64, l', some (mkExpectedPropHint h (← mkEq l l')))
+        else
         pure (v, ow, l, none)
       | (``BitVec.setWidth, #[w, _, v]) =>
         if (w.nat?.getD 0) < 32 then return false
