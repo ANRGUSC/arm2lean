@@ -11,11 +11,20 @@ def segs (img : Image) (g : Signature) (b : Word) (as : List Word) (bss : List (
   img.data.map (fun c => (c.base, c.size)) ++
     (b, g.stack + g.argBytes) :: List.zipWith (fun a bs => (a, bs.length)) as bss
 
-/-- Argument words on the stack. -/
-def putArgs (stack : Nat) (ws : List (Nat × Word)) (m : Mm) : Mm :=
-  ws.foldr (fun w m => if w.1 < 4 then m else .wr (stack + 4 * (w.1 - 4)) .w w.2 m) m
+/-- Size of an argument, if there is an access of this size. -/
+def argSize : Nat → Option Size
+  | 1 => some .b | 2 => some .h | 4 => some .w | 8 => some .x | _ => none
+theorem argSize_bytes {n : Nat} {sz : Size} (h : argSize n = some sz) : sz.bytes = n := by
+  unfold argSize at h; split at h <;> cases h <;> rfl
 
-def conts (img : Image) (g : Signature) (ws : List (Nat × Word)) (fS : Nat → Byte) (bss : List (List Byte)) : List Mm :=
+/-- Arguments on the stack: the bytes that belong to them. The others stay unknown. -/
+def putArgs (stack : Nat) (ws : List Slot) (m : Mm) : Mm :=
+  ws.foldr (fun w m => if w.idx < 8 then m else
+    match argSize w.bytes with
+    | some sz => .wr (stack + 8 * (w.idx - 8)) sz w.val m
+    | none => m) m
+
+def conts (img : Image) (g : Signature) (ws : List Slot) (fS : Nat → Byte) (bss : List (List Byte)) : List Mm :=
   img.data.map (fun c => .base c.byte) ++
     putArgs g.stack ws (.base fS) :: bss.map fun bs => .base fun j => bs.getD j 0
 
@@ -25,7 +34,7 @@ def dataAny (fD : Nat → Nat → Byte) : Nat → List Chunk → List Mm
   | k, _ :: cs => .base (fD k) :: dataAny fD (k + 1) cs
 
 /-- `conts` with unknown contents of the image's data. -/
-def contsAny (img : Image) (g : Signature) (ws : List (Nat × Word)) (fD : Nat → Nat → Byte) (fS : Nat → Byte) (bss : List (List Byte)) : List Mm :=
+def contsAny (img : Image) (g : Signature) (ws : List Slot) (fD : Nat → Nat → Byte) (fS : Nat → Byte) (bss : List (List Byte)) : List Mm :=
   dataAny fD 0 img.data ++ putArgs g.stack ws (.base fS) :: bss.map fun bs => .base fun j => bs.getD j 0
 
 theorem dataAny_length {fD k} {cs : List Chunk} : (dataAny fD k cs).length = cs.length := by
@@ -43,7 +52,6 @@ theorem dataAny_get {fD k} {cs : List Chunk} {j : Nat} (h : j < (dataAny fD k cs
 def resR (res : Option (Nat × Bool)) (r : Reg → Word) : BitVec 64 :=
   match res with
   | none => 0
-  | some (8, _) => r 1 ++ r 0
   | some (n, _) => ((r 0).setWidth (8 * n)).setWidth 64
 
 /-- Regions that are not writable hold the bytes of the input. -/
@@ -55,8 +63,8 @@ def roOk : List Param → List (List Byte) → List Mm → Prop
 /-- What is left to show at the return address. -/
 structure Post (img : Image) (g : Signature) (c : Contract) (vs : List (BitVec 64)) (bss : List (List Byte))
     (r r' : Reg → Word) (C' : List Mm) : Prop where
-  saved : r' 4 = r 4 ∧ r' 5 = r 5 ∧ r' 6 = r 6 ∧ r' 7 = r 7 ∧ r' 8 = r 8 ∧ r' 9 = r 9 ∧ r' 10 = r 10 ∧ r' 11 = r 11 ∧ r' 13 = r 13
-  extended : ∀ x ∈ g.result, x.1 < 4 → r' 0 = extend x.1 x.2 (resR g.result r')
+  saved : r' 19 = r 19 ∧ r' 20 = r 20 ∧ r' 21 = r 21 ∧ r' 22 = r 22 ∧ r' 23 = r 23 ∧ r' 24 = r 24 ∧ r' 25 = r 25 ∧ r' 26 = r 26 ∧
+    r' 27 = r 27 ∧ r' 28 = r 28 ∧ r' 29 = r 29 ∧ r' 31 = r 31
   post : c.post ⟨vs, bss⟩ ⟨resR g.result r',
     List.zipWith (fun (m : Mm) bs => (List.range bs.length).map m.get) (C'.drop (img.data.length + 1)) bss⟩ = true
   ro : roOk g.params bss (C'.drop (img.data.length + 1))
@@ -93,49 +101,40 @@ theorem kindIn_append {R S : List Region} {a : Word} {n : Nat} {K : Kind} (h : �
         · exact ⟨g, hg, hc⟩
       · exact fun g hg => hK g (by simp [hg])
 
-theorem read_byte (m : Mem) (a : Word) {i : Nat} (hi : i < 4) :
-    (m.read .w a).extractLsb' (8 * i) 8 = m (a + BitVec.ofNat 32 i) := by
-  have h : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+theorem read_byte (m : Mem) (a : Word) {i : Nat} (hi : i < 8) :
+    (m.read .x a).extractLsb' (8 * i) 8 = m (a + BitVec.ofNat 64 i) := by
   apply BitVec.eq_of_getLsbD_eq; intro j hj
-  rcases h with rfl | rfl | rfl | rfl <;>
-    simp only [Mem.read, BitVec.getLsbD_extractLsb', BitVec.getLsbD_append, hj, decide_true, Bool.true_and, BitVec.add_zero,
-      Nat.mul_zero, Nat.zero_add]
-  · simp [hj]
-  · rw [ite_eq_right (by omega), ite_eq_left (by omega)]; congr 1; omega
-  · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left (by omega)]; congr 1; omega
-  · rw [ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_right (by omega)]; congr 1; omega
+  rw [BitVec.getLsbD_extractLsb', read_bit]
+  simp only [hj, decide_true, Bool.true_and, Size.bytes, show 8 * i + j < 8 * 8 by omega, show (8 * i + j) / 8 = i by omega, show (8 * i + j) % 8 = j by omega]
 
 variable {img : Image} {g : Signature} {b ret : Word} {as : List Word} {vs : List (BitVec 64)} {bss : List (List Byte)}
 
-theorem rng (hr : g.stack ≤ (b + BitVec.ofNat 32 g.stack).toNat) (h32 : g.stack < 2 ^ 32) :
-    (b + BitVec.ofNat 32 g.stack).toNat - g.stack = b.toNat := by
+theorem rng (hr : g.stack ≤ (b + BitVec.ofNat 64 g.stack).toNat) (h32 : g.stack < 2 ^ 64) :
+    (b + BitVec.ofNat 64 g.stack).toNat - g.stack = b.toNat := by
   rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt h32] at *; have := b.isLt; omega
 
-theorem segs_ranges (hr : g.stack ≤ (b + BitVec.ofNat 32 g.stack).toNat) (h32 : g.stack < 2 ^ 32) :
-    ranges img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩ =
+theorem segs_ranges (hr : g.stack ≤ (b + BitVec.ofNat 64 g.stack).toNat) (h32 : g.stack < 2 ^ 64) :
+    ranges img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩ =
       img.code.map Chunk.range ++ (segs img g b as bss).map fun s => (s.1.toNat, s.2) := by
   simp only [ranges, segs, Layout.stack, Layout.regions, List.map_append, List.map_map, List.map_cons, List.append_assoc,
     rng hr h32, List.map_zipWith]
   rfl
 
-theorem ok_of_fits (h32 : g.stack < 2 ^ 32) {s : State}
-    (hf : Fits img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩) (ht : s.sys.ipsr = 0) :
-    Env.Ok ⟨callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩, ret, s, s.mem⟩ img (segs img g b as bss) := by
+theorem ok_of_fits (h32 : g.stack < 2 ^ 64) {s : State}
+    (hf : Fits img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩) :
+    Env.Ok ⟨callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩, ret, s, s.mem⟩ img (segs img g b as bss) := by
   have hR := segs_ranges (img := img) (g := g) (b := b) (as := as) (bss := bss) (vs := vs) (ret := ret) hf.room h32
   have hB := hf.bounded; have hA := hf.apart; have hS := hf.ret
   rw [hR] at hB hA hS
   have hcode : ∀ a n, 0 < n → codeHas img a n = true → ∃ c ∈ img.code, Region.covers ⟨c.base, c.size, .rom⟩ a n = true := by
     intro a n _ h; simpa [codeHas] using h
-  have hregs : (callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩).regions =
-      img.code.map (fun c => ⟨c.base, c.size, .rom⟩) ++ (segs img g b as bss).map fun s => ⟨s.1, s.2, .ram false⟩ := by
+  have hregs : (callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩).regions =
+      img.code.map (fun c => ⟨c.base, c.size, .rom⟩) ++ (segs img g b as bss).map fun s => ⟨s.1, s.2, .ram⟩ := by
     simp only [callConfig, segs, List.map_append, List.map_map, List.map_cons, List.append_assoc, Layout.stack, rng hf.room h32,
       List.map_zipWith]
     simp only [BitVec.ofNat_toNat, BitVec.setWidth_eq]; rfl
   have hAp := List.pairwise_append.1 hA
   constructor
-  · rfl
-  · rfl
-  · rfl
   · rfl
   · intro a n hn h
     simp only [Config.kindAt, hregs]
@@ -147,9 +146,9 @@ theorem ok_of_fits (h32 : g.stack < 2 ^ 32) {s : State}
     have ea := Seg.at_toNat (g := (segs img g b as bss)[k]) (j := off) hbk (by omega)
     simp only [Config.kindAt, hregs]
     apply kindIn_all
-    · refine ⟨⟨(segs img g b as bss)[k].1, (segs img g b as bss)[k].2, .ram false⟩, ?_, ?_⟩
+    · refine ⟨⟨(segs img g b as bss)[k].1, (segs img g b as bss)[k].2, .ram⟩, ?_, ?_⟩
       · simp only [List.mem_append]; right
-        exact List.mem_map_of_mem (f := fun s : Seg => (⟨s.1, s.2, .ram false⟩ : Region)) (List.getElem_mem hk)
+        exact List.mem_map_of_mem (f := fun s : Seg => (⟨s.1, s.2, .ram⟩ : Region)) (List.getElem_mem hk)
       · simp only [Region.covers, ea, decide_eq_true_eq]; omega
     · intro r hr hc
       rcases List.mem_append.1 hr with hr | hr
@@ -173,19 +172,24 @@ theorem ok_of_fits (h32 : g.stack < 2 ^ 32) {s : State}
     rcases Nat.lt_or_gt_of_ne hjk with h | h
     · exact key j k hj hk h x hx y hy
     · exact (key k j hk hj h y hy x hx).symm
-  · exact hS.1
   · intro a n hn h he
     obtain ⟨c, hc, h⟩ := hcode a n hn h
-    apply hS.2.2 c.range (by simp only [List.mem_append]; left; exact List.mem_map_of_mem hc)
+    apply hS.2 c.range (by simp only [List.mem_append]; left; exact List.mem_map_of_mem hc)
     simp only [Region.covers, decide_eq_true_eq] at h
     simp only at he; subst he
     simp only [Range.has, Chunk.range]; omega
-  · exact ht
 
-theorem putArgs_get {m : Mem} {b : Word} {stack : Nat} {ws : List (Nat × Word)} {n : Nat} (hb : b.toNat + n < 2 ^ 32)
-    (h : ∀ w ∈ ws, ¬ w.1 < 4 → stack + 4 * (w.1 - 4) + 4 ≤ n ∧
-      m.read .w (b + BitVec.ofNat 32 (stack + 4 * (w.1 - 4))) = w.2) {j : Nat} (hj : j < n) :
-    (putArgs stack ws (.base fun j => m (b + BitVec.ofNat 32 j))).get j = m (b + BitVec.ofNat 32 j) := by
+theorem low_ext {n : Nat} {x y : Word} (h : low n x = low n y) {i : Nat} (hi : i < n) (h8 : n ≤ 8) :
+    x.extractLsb' (8 * i) 8 = y.extractLsb' (8 * i) 8 := by
+  apply BitVec.eq_of_getLsbD_eq; intro j hj
+  have h1 := congrArg (·.getLsbD (8 * i + j)) h
+  simp only [low_bit, show 8 * i + j < 8 * n by omega, decide_true, Bool.true_and] at h1
+  simp only [BitVec.getLsbD_extractLsb', hj, h1]
+
+theorem putArgs_get {m : Mem} {b : Word} {stack : Nat} {ws : List Slot} {n : Nat}
+    (h : ∀ w ∈ ws, ¬ w.idx < 8 → stack + 8 * (w.idx - 8) + 8 ≤ n ∧
+      low w.bytes (m.read .x (b + BitVec.ofNat 64 (stack + 8 * (w.idx - 8)))) = low w.bytes w.val) {j : Nat} :
+    (putArgs stack ws (.base fun j => m (b + BitVec.ofNat 64 j))).get j = m (b + BitVec.ofNat 64 j) := by
   induction ws with
   | nil => rfl
   | cons w ws ih =>
@@ -195,10 +199,14 @@ theorem putArgs_get {m : Mem} {b : Word} {stack : Nat} {ws : List (Nat × Word)}
     · exact ih
     · rename_i h4
       obtain ⟨h1, h2⟩ := h w (by simp) h4
+      cases hz : argSize w.bytes with
+      | none => exact ih
+      | some sz =>
+      have hb := argSize_bytes hz
+      have h8 : sz.bytes ≤ 8 := by cases sz <;> decide
       simp only [Mm.get]
-      have e4 : Size.w.bytes = 4 := rfl
-      by_cases hin : stack + 4 * (w.1 - 4) ≤ j ∧ j < stack + 4 * (w.1 - 4) + Size.w.bytes
-      · rw [ite_eq_left hin, ← h2, read_byte _ _ (by omega)]; congr 1
+      by_cases hin : stack + 8 * (w.idx - 8) ≤ j ∧ j < stack + 8 * (w.idx - 8) + sz.bytes
+      · rw [ite_eq_left hin, ← low_ext h2 (by omega) (by omega), read_byte _ _ (by omega)]; congr 1
         rw [BitVec.add_assoc, ← BitVec.ofNat_add]; congr 2; omega
       · rw [ite_eq_right hin]; exact ih
 
@@ -219,7 +227,7 @@ theorem region_has {m : Mem} {s : State} {a : Word} :
     ∀ (ps : List Param) (as : List Word) (bss : List (List Byte)) (cs : List Mm) (vs : List (BitVec 64)),
       typed ps vs bss = true → as.length = bss.length → cs.length = bss.length → roOk ps bss cs →
       (∀ k (h1 : k < as.length) (h2 : k < bss.length) (h3 : k < cs.length), ∀ j < bss[k].length,
-        as[k].toNat + bss[k].length < 2 ^ 32 ∧ m (as[k] + BitVec.ofNat 32 j) = cs[k].get j ∧ s.mem (as[k] + BitVec.ofNat 32 j) = bss[k].getD j 0) →
+        as[k].toNat + bss[k].length < 2 ^ 64 ∧ m (as[k] + BitVec.ofNat 64 j) = cs[k].get j ∧ s.mem (as[k] + BitVec.ofNat 64 j) = bss[k].getD j 0) →
       (∀ r ∈ writable ps (List.zipWith (fun (a : Word) (bs : List Byte) => (a.toNat, bs.length)) as bss), ¬ Range.has r a.toNat) →
       (∃ r ∈ List.zipWith (fun (a : Word) (bs : List Byte) => ((a.toNat, bs.length) : Range)) as bss, Range.has r a.toNat) → m a = s.mem a := by
   intro ps
@@ -253,7 +261,7 @@ theorem region_has {m : Mem} {s : State} {a : Word} :
               · have h0 := hk 0 (by simp) (by simp) (by simp) (a.toNat - a0.toNat) (by simp only [Range.has] at hx; simp only [List.getElem_cons_zero]; omega)
                 simp only [List.getElem_cons_zero] at h0
                 simp only [Range.has] at hx
-                have e : a0 + BitVec.ofNat 32 (a.toNat - a0.toNat) = a := by
+                have e : a0 + BitVec.ofNat 64 (a.toNat - a0.toNat) = a := by
                   apply BitVec.eq_of_toNat_eq
                   rw [BitVec.toNat_add, BitVec.toNat_ofNat]; have := a.isLt; omega
                 rw [e] at h0
@@ -266,32 +274,32 @@ theorem region_has {m : Mem} {s : State} {a : Word} :
               · intro r hr; apply hw; cases w <;> simp [writable, hr]
 
 /-- One call, with contents `D` of the image's data. -/
-theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
+theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 64)
     {i : In} {l : Layout} {s : State} (D : List Mm) (hDl : D.length = img.data.length)
-    (hD : ∀ k (h : k < img.data.length) (h' : k < D.length), ∀ j < img.data[k].size, s.mem (img.data[k].base + BitVec.ofNat 32 j) = D[k].get j)
+    (hD : ∀ k (h : k < img.data.length) (h' : k < D.length), ∀ j < img.data[k].size, s.mem (img.data[k].base + BitVec.ofNat 64 j) = D[k].get j)
     (H : ∀ (vs : List (BitVec 64)) (bss : List (List Byte)) (as : List Word) (b : Word) (E : Env) (r : Reg → Word) (f : Flags)
       (fS : Nat → Byte), c.pre ⟨vs, bss⟩ = true → typed g.params vs bss = true → as.length = bss.length →
-      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 8 = 0 → 0 ∉ as → 
-      (∀ w ∈ place g.params vs as 0, ∀ h : w.1 < 4, r ⟨w.1, by omega⟩ = w.2) →
-      r 13 = b + BitVec.ofNat 32 g.stack → r 14 = E.stop + 1 →
-      WP E (segs img g b as bss) r img.entry f 0 (D ++ putArgs g.stack (place g.params vs as 0) (.base fS) :: bss.map fun bs => .base fun j => bs.getD j 0) (Post img g c vs bss r))
+      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 16 = 0 → 0 ∉ as → 
+      (∀ w ∈ place g.params vs as 0, ∀ h : w.idx < 8, low w.bytes (r ⟨w.idx, by omega⟩) = low w.bytes w.val) →
+      r 31 = b + BitVec.ofNat 64 g.stack → r 30 = E.stop →
+      WP E (segs img g b as bss) r img.entry f (D ++ putArgs g.stack (place g.params vs as 0) (.base fS) :: bss.map fun bs => .base fun j => bs.getD j 0) (Post img g c vs bss r))
     (hp : c.pre i = true) (hf : Fits img g i l) (he : EntryAnyData img g i l s) :
     ∃ n s', run (callConfig img g i l) l.ret n s = .done s' ∧ Exit img g c i l s s' := by
   obtain ⟨vs, bss⟩ := i
   obtain ⟨as, sp, ret⟩ := l
-  obtain ⟨b, rfl⟩ : ∃ b, sp = b + BitVec.ofNat 32 g.stack := ⟨sp - BitVec.ofNat 32 g.stack, by rw [BitVec.sub_add_cancel]⟩
+  obtain ⟨b, rfl⟩ : ∃ b, sp = b + BitVec.ofNat 64 g.stack := ⟨sp - BitVec.ofNat 64 g.stack, by rw [BitVec.sub_add_cancel]⟩
   have hR := segs_ranges (img := img) (g := g) (b := b) (as := as) (bss := bss) (vs := vs) (ret := ret) hf.room h32
   have ha : as.length = bss.length := hf.addrs
-  have hOk := ok_of_fits h32 hf he.thread
-  have hb8 : (b.toNat + g.stack) % 8 = 0 := by
+  have hOk := ok_of_fits (s := s) h32 hf
+  have hb8 : (b.toNat + g.stack) % 16 = 0 := by
     have := hf.aligned; have := rng hf.room h32; have := hf.room; simp only at *; omega
-  have hW := H vs bss as b _ s.r s.f (fun j => s.mem (b + BitVec.ofNat 32 j)) hp hf.typed ha hOk hb8 hf.nonnull
+  have hW := H vs bss as b _ s.r s.f (fun j => s.mem (b + BitVec.ofNat 64 j)) hp hf.typed ha hOk hb8 hf.nonnull
     (fun w hw h => by have := he.args w hw; simpa [holds, h] using this) he.sp he.lr
   have hBd := hOk.bound
   have hstk : (b, g.stack + g.argBytes) ∈ segs img g b as bss := by simp [segs]
-  have hRep : Rep ⟨callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩, ret, s, s.mem⟩ (segs img g b as bss)
-      (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 32 j)) :: bss.map fun bs => .base fun j => bs.getD j 0) s.mem := by
-    have hl : (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 32 j)) :: bss.map fun bs => .base fun j => bs.getD j 0).length =
+  have hRep : Rep ⟨callConfig img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩, ret, s, s.mem⟩ (segs img g b as bss)
+      (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 64 j)) :: bss.map fun bs => .base fun j => bs.getD j 0) s.mem := by
+    have hl : (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 64 j)) :: bss.map fun bs => .base fun j => bs.getD j 0).length =
         img.data.length + 1 + bss.length := by simp [hDl]; omega
     refine ⟨by rw [hl, segs_length ha], ?_, fun _ _ => rfl⟩
     intro k hk j hj
@@ -308,7 +316,7 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
       rw [List.getElem_append_right (by simp), List.getElem_append_right (by omega)]
       simp only [List.length_map, hDl, Nat.sub_self, List.getElem_cons_zero] at hj ⊢
       symm
-      refine putArgs_get (n := g.stack + g.argBytes) (hBd _ hstk) ?_ hj
+      refine putArgs_get (n := g.stack + g.argBytes) ?_
       intro w hw h4
       have h1 := place_key _ _ _ _ w hw
       have h2 := he.args w hw
@@ -319,7 +327,7 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
       have hi : i < bss.length := by omega
       have e := segs_region (img := img) (g := g) (b := b) ha hi
       simp only [e] at hj ⊢
-      have e2 : (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 32 j)) :: bss.map fun bs => .base fun j => bs.getD j 0)[img.data.length + 1 + i]'(by rw [hl]; omega) =
+      have e2 : (D ++ putArgs g.stack (place g.params vs as 0) (.base fun j => s.mem (b + BitVec.ofNat 64 j)) :: bss.map fun bs => .base fun j => bs.getD j 0)[img.data.length + 1 + i]'(by rw [hl]; omega) =
           .base fun j => bss[i].getD j 0 := by
         rw [List.getElem_append_right (by omega)]
         have e : img.data.length + 1 + i - D.length = i + 1 := by omega
@@ -327,13 +335,13 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
       rw [e2]
       have := he.regions (as[i], bss[i]) (by rw [← List.getElem_zip (h := by simp; omega)]; exact List.getElem_mem _) j hj
       simp only [Mm.get, Seg.at, this, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  have h0 : St s s.r img.entry s.f 0 s.mem = s := by
-    simp only [St, ← he.pc]; rw [← he.it]
+  have h0 : St s s.r img.entry s.f s.mem = s := by
+    simp only [St, ← he.pc]
   obtain ⟨n, r', f', m', C', hrun, hRep', hQ⟩ := hW s.mem hRep
   simp only at hrun
   rw [h0] at hrun
   have hlen := hRep'.len; rw [segs_length ha] at hlen
-  have hreg : ∀ i (hi : i < bss.length), ∀ j < bss[i].length, m' (as[i] + BitVec.ofNat 32 j) = (C'[img.data.length + 1 + i]'(by omega)).get j := by
+  have hreg : ∀ i (hi : i < bss.length), ∀ j < bss[i].length, m' (as[i] + BitVec.ofNat 64 j) = (C'[img.data.length + 1 + i]'(by omega)).get j := by
     intro i hi j hj
     have e := segs_region (img := img) (g := g) (b := b) ha hi
     have := hRep'.seg (img.data.length + 1 + i) (by rw [segs_length ha]; omega) j (by rw [e]; exact hj)
@@ -341,14 +349,13 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
   refine ⟨n, _, hrun, ?_⟩
   constructor
   · rfl
-  · rfl
   · intro k hk
-    obtain ⟨h4, h5, h6, h7, h8, h9, h10, h11, h13⟩ := hQ.saved
+    obtain ⟨h19, h20, h21, h22, h23, h24, h25, h26, h27, h28, h29, h31⟩ := hQ.saved
     show r' k = s.r k
-    rcases reg_cases k with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> first | assumption | (exfalso; revert hk; decide)
-  · exact ⟨rfl, rfl, rfl⟩
-  · exact hQ.extended
-  · have e : outcome g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩ (St s r' ret f' 0 m') =
+    have : k = 19 ∨ k = 20 ∨ k = 21 ∨ k = 22 ∨ k = 23 ∨ k = 24 ∨ k = 25 ∨ k = 26 ∨ k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 31 := by
+      revert hk; revert k; decide
+    rcases this with h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> assumption
+  · have e : outcome g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩ (St s r' ret f' m') =
         ⟨resR g.result r', List.zipWith (fun (m : Mm) bs => (List.range bs.length).map m.get) (C'.drop (img.data.length + 1)) bss⟩ := by
       simp only [outcome]
       congr 1
@@ -363,7 +370,7 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
     rw [e]; exact hQ.post
   · intro a ha'
     have hmc : ∀ x ∈ img.data.map Chunk.range ++ (b.toNat, g.stack + g.argBytes) :: writable g.params (List.zipWith (fun (a : Word) (bs : List Byte) => (a.toNat, bs.length)) as bss), ¬ Range.has x a.toNat := by
-      have : mayChange img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 32 g.stack, ret⟩ = img.data.map Chunk.range ++ (b.toNat, g.stack + g.argBytes) :: writable g.params (List.zipWith (fun (a : Word) (bs : List Byte) => (a.toNat, bs.length)) as bss) := by
+      have : mayChange img g ⟨vs, bss⟩ ⟨as, b + BitVec.ofNat 64 g.stack, ret⟩ = img.data.map Chunk.range ++ (b.toNat, g.stack + g.argBytes) :: writable g.params (List.zipWith (fun (a : Word) (bs : List Byte) => (a.toNat, bs.length)) as bss) := by
         simp only [mayChange, Layout.stack, rng hf.room h32]; rfl
       rwa [this] at ha'
     show m' a = s.mem a
@@ -390,27 +397,27 @@ theorem call_of {c : Contract} (h32 : g.stack < 2 ^ 32)
         exact ⟨_, this, hh⟩
 
 /-- The claim about a function follows from one goal about symbolic states. -/
-theorem meets_of {c : Contract} (h32 : g.stack < 2 ^ 32)
+theorem meets_of {c : Contract} (h32 : g.stack < 2 ^ 64)
     (H : ∀ (vs : List (BitVec 64)) (bss : List (List Byte)) (as : List Word) (b : Word) (E : Env) (r : Reg → Word) (f : Flags)
       (fS : Nat → Byte), c.pre ⟨vs, bss⟩ = true → typed g.params vs bss = true → as.length = bss.length →
-      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 8 = 0 → 0 ∉ as →
-      (∀ w ∈ place g.params vs as 0, ∀ h : w.1 < 4, r ⟨w.1, by omega⟩ = w.2) →
-      r 13 = b + BitVec.ofNat 32 g.stack → r 14 = E.stop + 1 →
-      WP E (segs img g b as bss) r img.entry f 0 (conts img g (place g.params vs as 0) fS bss) (Post img g c vs bss r)) :
+      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 16 = 0 → 0 ∉ as →
+      (∀ w ∈ place g.params vs as 0, ∀ h : w.idx < 8, low w.bytes (r ⟨w.idx, by omega⟩) = low w.bytes w.val) →
+      r 31 = b + BitVec.ofNat 64 g.stack → r 30 = E.stop →
+      WP E (segs img g b as bss) r img.entry f (conts img g (place g.params vs as 0) fS bss) (Post img g c vs bss r)) :
     MeetsContract img g c := fun _ _ _ hp hf he =>
   call_of h32 (img.data.map fun c : Chunk => Mm.base c.byte) (by simp)
     (fun k h _ j hj => by simpa [Mm.get] using (entry_iff.1 he).2 _ (List.getElem_mem h) j hj) H hp hf (entry_iff.1 he).1
 
 /-- The same with unknown contents `fD` of the image's data. -/
-theorem meetsAny_of {c : Contract} (h32 : g.stack < 2 ^ 32)
+theorem meetsAny_of {c : Contract} (h32 : g.stack < 2 ^ 64)
     (H : ∀ (fD : Nat → Nat → Byte) (vs : List (BitVec 64)) (bss : List (List Byte)) (as : List Word) (b : Word) (E : Env) (r : Reg → Word) (f : Flags)
       (fS : Nat → Byte), c.pre ⟨vs, bss⟩ = true → typed g.params vs bss = true → as.length = bss.length →
-      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 8 = 0 → 0 ∉ as →
-      (∀ w ∈ place g.params vs as 0, ∀ h : w.1 < 4, r ⟨w.1, by omega⟩ = w.2) →
-      r 13 = b + BitVec.ofNat 32 g.stack → r 14 = E.stop + 1 →
-      WP E (segs img g b as bss) r img.entry f 0 (contsAny img g (place g.params vs as 0) fD fS bss) (Post img g c vs bss r)) :
+      E.Ok img (segs img g b as bss) → (b.toNat + g.stack) % 16 = 0 → 0 ∉ as →
+      (∀ w ∈ place g.params vs as 0, ∀ h : w.idx < 8, low w.bytes (r ⟨w.idx, by omega⟩) = low w.bytes w.val) →
+      r 31 = b + BitVec.ofNat 64 g.stack → r 30 = E.stop →
+      WP E (segs img g b as bss) r img.entry f (contsAny img g (place g.params vs as 0) fD fS bss) (Post img g c vs bss r)) :
     MeetsContractAnyData img g c := fun _ _ s hp hf he =>
-  let fD : Nat → Nat → Byte := fun k j => if h : k < img.data.length then s.mem (img.data[k].base + BitVec.ofNat 32 j) else 0
+  let fD : Nat → Nat → Byte := fun k j => if h : k < img.data.length then s.mem (img.data[k].base + BitVec.ofNat 64 j) else 0
   call_of h32 (dataAny fD 0 img.data) dataAny_length
     (fun k h _ j _ => by rw [dataAny_get]; simp [fD, Mm.get, h]) (H fD) hp hf he
 

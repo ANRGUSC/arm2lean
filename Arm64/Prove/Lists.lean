@@ -6,13 +6,6 @@ open Arm64.Machine CC2Lean
 
 @[a64_post] theorem toNat_up {w n : Nat} (x : BitVec w) (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
   rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) h))]
-@[a64_post] theorem toNat_pair (hi lo : Word) : (hi ++ lo : BitVec 64).toNat = hi.toNat * 4294967296 + lo.toNat := by
-  rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt lo.isLt, Nat.shiftLeft_eq]
-@[a64_post] theorem pair_eq_lit (hi lo : Word) (k : Nat) :
-    ((hi ++ lo : BitVec 64) = BitVec.ofNat 64 k) = (hi = BitVec.ofNat 32 (k / 4294967296) ∧ lo = BitVec.ofNat 32 k) := by
-  apply propext
-  rw [← BitVec.toNat_inj, ← BitVec.toNat_inj, ← BitVec.toNat_inj, toNat_pair, BitVec.toNat_ofNat, BitVec.toNat_ofNat, BitVec.toNat_ofNat]
-  have := hi.isLt; have := lo.isLt; omega
 
 /-! ### Lists -/
 

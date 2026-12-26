@@ -525,7 +525,7 @@ theorem TV.tabLow {a x m : Nat} {X Z : List Nat} {f : Nat → Nat} (k : Nat) (hx
   rw [h1, Nat.add_zero, Nat.mul_comm] at h2
   simp only [h2] at hz; exact hz
 theorem read_idx (m : Mem) (sz : Size) (i k : Word) :
-    (m.read sz (i + k)).toNat = (fun n => (m.read sz (BitVec.ofNat 32 n + k)).toNat) i.toNat := by simp
+    (m.read sz (i + k)).toNat = (fun n => (m.read sz (BitVec.ofNat 64 n + k)).toNat) i.toNat := by simp
 theorem cond_ite {α} (b : Bool) (x y : α) : (cond b x y) = if b = true then x else y := by cases b <;> rfl
 theorem pow_shl (x y : Nat) : x <<< y = x * 2 ^ y := Nat.shiftLeft_eq ..
 theorem pow_shr (x y : Nat) : x >>> y = x / 2 ^ y := Nat.shiftRight_eq_div_pow ..
@@ -653,16 +653,17 @@ theorem split_high' {w : Nat} (v s : Nat) (hw : w = s + v) {P : BitVec w → Pro
     (h : ∀ k, k < 2 ^ s → ∀ y : BitVec v, P (hw ▸ (BitVec.ofNat s k ++ y))) (x : BitVec w) : P x := split_high v s hw h x
 
 /-- A stored byte from the word it belongs to. -/
-theorem byte_of_word {v : Word} {M D : Nat} (D' o : Nat) (hD : Nat.beq D (D' * 2 ^ o) = true) (ho : Nat.ble (o + 8) 32 = true)
-    (h : v.toNat = M / D' % 4294967296) : v.extractLsb' o 8 = BitVec.ofNat 8 (M / D) := by
+theorem byte_of_word {w : Nat} {v : BitVec w} {M D W : Nat} (D' o : Nat) (hD : Nat.beq D (D' * 2 ^ o) = true) (ho : Nat.ble (o + 8) w = true)
+    (hW : Nat.beq W (2 ^ w) = true) (h : v.toNat = M / D' % W) : v.extractLsb' o 8 = BitVec.ofNat 8 (M / D) := by
   rw [Nat.eq_of_beq_eq_true hD]
+  rw [Nat.eq_of_beq_eq_true hW] at h
   have ho := Nat.le_of_ble_eq_true ho
   apply BitVec.eq_of_toNat_eq
   rw [tn_ext, h, BitVec.toNat_ofNat, ← Nat.div_div_eq_div_mul]
-  have e : (4294967296 : Nat) = 2 ^ o * 2 ^ (32 - o) := by rw [← Nat.pow_add, show o + (32 - o) = 32 by omega]
+  have e : 2 ^ w = 2 ^ o * 2 ^ (w - o) := by rw [← Nat.pow_add, show o + (w - o) = w by omega]
   rw [e, Nat.mod_mul_right_div_self, Nat.mod_mod_of_dvd]
   exact Nat.pow_dvd_pow 2 (by omega)
-theorem byte_low (v : Word) : v.setWidth 8 = v.extractLsb' 0 8 := by
+theorem byte_low {w : Nat} (v : BitVec w) : v.setWidth 8 = v.extractLsb' 0 8 := by
   apply BitVec.eq_of_toNat_eq; rw [tn_ext, BitVec.toNat_setWidth]; simp
 theorem div_one' (n : Nat) : n = n / 1 := (Nat.div_one n).symm
 end Arm64.Prove

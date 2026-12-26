@@ -12,14 +12,14 @@ def a64Log (s : Unit → Lean.MetaM String) : Lean.MetaM Unit := do
     h.putStrLn (← s ()); h.flush
 open Arm64.Machine
 
-theorem WP.cast {E G r pc f it C Q r' f' C'} (hr : r = r') (hf : f = f') (hC : C = C')
-    (h : WP E G r' pc f' it C' Q) : WP E G r pc f it C Q := by subst hr hf hC; exact h
+theorem WP.cast {E G r pc f C Q r' f' C'} (hr : r = r') (hf : f = f') (hC : C = C')
+    (h : WP E G r' pc f' C' Q) : WP E G r pc f C Q := by subst hr hf hC; exact h
 
 theorem eqHint {α : Type} {a b : α} (h : a = b) : a = b := h
 
 theorem upd_congr {r r' : Reg → Word} {v v' : Word} (k : Reg) (hr : r = r') (hv : v = v') : upd r k v = upd r' k v' := by
   subst hr hv; rfl
-theorem subFlags_congr {a a' b b' : Word} (ha : a = a') (hb : b = b') : subFlags a b (a - b) = subFlags a' b' (a' - b') := by
+theorem subFlags_congr {w : Nat} {a a' b b' : BitVec w} (ha : a = a') (hb : b = b') : subFlags a b (a - b) = subFlags a' b' (a' - b') := by
   subst ha hb; rfl
 
 theorem seg_zero (b : Word) (n : Nat) : b = Seg.at (b, n) 0 := by simp [Seg.at]
@@ -33,7 +33,7 @@ theorem holds_ite_prop {c : Cond} {p : Prop} [Decidable p] {f g : Flags} {P1 P2 
   subst h1 h2; by_cases h : p <;> simp [h]
 
 /-- CMN with a constant is CMP with its negation. -/
-theorem addFlags_neg (a b : Word) (h0 : b ≠ 0) (h1 : b ≠ 0x80000000#32) :
+theorem addFlags_neg {w : Nat} (a b : BitVec w) (h0 : b ≠ 0) (h1 : b.toNat ≠ 2 ^ (w - 1)) :
     addFlags a b false (a + b) = subFlags a (-b) (a - -b) := by
   have e : a - -b = a + b := by rw [BitVec.sub_eq_add_neg, BitVec.neg_neg]
   rw [e]
@@ -41,18 +41,20 @@ theorem addFlags_neg (a b : Word) (h0 : b ≠ 0) (h1 : b ≠ 0x80000000#32) :
     rcases Nat.eq_zero_or_pos b.toNat with h | h
     · exact absurd (BitVec.eq_of_toNat_eq (by simpa using h)) h0
     · exact h
-  have hn : (-b).toNat = 2 ^ 32 - b.toNat := by rw [BitVec.toNat_neg]; have := b.isLt; omega
+  have hlt := b.isLt
+  cases w with
+  | zero => omega
+  | succ w =>
+  have hn : (-b).toNat = 2 ^ (w + 1) - b.toNat := by rw [BitVec.toNat_neg]; exact Nat.mod_eq_of_lt (by omega)
+  have hp : 2 ^ (w + 1) = 2 * 2 ^ w := by rw [Nat.pow_succ, Nat.mul_comm]
   have hm : (-b).msb = !b.msb := by
-    have h2 : b.toNat ≠ 2 ^ 31 := fun h => h1 (BitVec.eq_of_toNat_eq (by simpa using h))
-    rw [BitVec.msb_eq_decide, BitVec.msb_eq_decide, hn]; have := b.isLt
-    by_cases h : 2 ^ (32 - 1) ≤ b.toNat <;> simp [h] <;> omega
+    simp only [Nat.add_sub_cancel] at h1
+    rw [BitVec.msb_eq_decide, BitVec.msb_eq_decide, hn]; simp only [Nat.add_sub_cancel]
+    by_cases h : 2 ^ w ≤ b.toNat <;> simp [h] <;> omega
   simp only [addFlags, subFlags, hm, BitVec.le_def, hn]
   congr 1
   · simp
   · cases a.msb <;> cases b.msb <;> rfl
-
-theorem logicFlags_logic (f : Flags) (c c' : Bool) (r r' : Word) :
-    logicFlags (logicFlags f c r) c' r' = logicFlags f c' r' := rfl
 
 @[a64_val] theorem setWidth_eq_ofNat {w n : Nat} (x : BitVec w) (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) :
     (x.setWidth n = BitVec.ofNat n k) = (x = BitVec.ofNat w k) := by
@@ -69,107 +71,40 @@ theorem logicFlags_logic (f : Flags) (c c' : Bool) (r r' : Word) :
   have := congrArg BitVec.toNat e
   rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at this; omega
 
-@[a64_val] theorem rot0 (x : Word) : x.rotateRight 0 = x := by
+@[a64_val] theorem rot0 {w : Nat} (x : BitVec w) : x.rotateRight 0 = x := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [BitVec.getLsbD_rotateRight, hi]
 
-/-! Bytes put together. -/
-theorem join {m k : Nat} (x : BitVec m) (y : BitVec k) (h : m ≤ 32) :
-    x.setWidth 32 ||| y.setWidth 32 <<< m = (y ++ x).setWidth 32 := by
+/-! Fields put together. -/
+theorem join {n m k : Nat} (x : BitVec m) (y : BitVec k) (a : Nat) :
+    x.setWidth n <<< a ||| y.setWidth n <<< (a + m) = (y ++ x).setWidth n <<< a := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_append, hi, decide_true, Bool.true_and]
-  by_cases h1 : i < m
-  · simp [h1]
-  · simp [h1, BitVec.getLsbD_of_ge x i (by omega), show i - m < 32 by omega]
-theorem join_add {m k : Nat} (x : BitVec m) (y : BitVec k) :
-    x.setWidth 32 + y.setWidth 32 <<< m = x.setWidth 32 ||| y.setWidth 32 <<< m := by
+  by_cases h0 : i < a
+  · simp [h0, show i < a + m by omega]
+  · have h2 : i - a < n := by omega
+    by_cases h1 : i - a < m
+    · simp [h0, h1, h2, show i < a + m by omega]
+    · simp [h0, h1, h2, BitVec.getLsbD_of_ge x (i - a) (by omega), show ¬ i < a + m by omega, show i - (a + m) < n by omega, show i - a - m = i - (a + m) by omega]
+theorem join0 {n m k : Nat} (x : BitVec m) (y : BitVec k) :
+    x.setWidth n ||| y.setWidth n <<< m = (y ++ x).setWidth n := by simpa using join (n := n) x y 0
+theorem join_add {n m k : Nat} (x : BitVec m) (y : BitVec k) :
+    x.setWidth n + y.setWidth n <<< m = (y ++ x).setWidth n := by
+  rw [← join0]
   apply BitVec.add_eq_or_of_and_eq_zero
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_shiftLeft, hi, decide_true, Bool.true_and]
   by_cases h1 : i < m
   · simp [h1]
   · simp [BitVec.getLsbD_of_ge x i (by omega)]
-@[a64_val] theorem shr_app {m k : Nat} (x : BitVec m) (y : BitVec k) (h : k + m ≤ 32) :
-    (BitVec.setWidth 32 (y ++ x)) >>> m = y.setWidth 32 := by
+@[a64_val] theorem shr_app {n m k : Nat} (x : BitVec m) (y : BitVec k) (h : k + m ≤ n) :
+    (BitVec.setWidth n (y ++ x)) >>> m = y.setWidth n := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_append, hi, decide_true, Bool.true_and]
-  by_cases h1 : m + i < 32
+  by_cases h1 : m + i < n
   · simp [h1, show ¬ m + i < m by omega]
   · simp only [h1, decide_false, Bool.false_and]; symm; apply BitVec.getLsbD_of_ge; omega
 theorem toNat_app {m k : Nat} (x : BitVec m) (y : BitVec k) : (y ++ x).toNat = y.toNat * 2 ^ m + x.toNat := by
   rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt x.isLt, Nat.shiftLeft_eq]
-@[a64_val] theorem join8_8 (x : BitVec 8) (y : BitVec 8) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 8 = (y ++ x : BitVec 16).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join8_8' (x : BitVec 8) (y : BitVec 8) :
-    y.setWidth 32 <<< 8 ||| x.setWidth 32 = (y ++ x : BitVec 16).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina8_8 (x : BitVec 8) (y : BitVec 8) :
-    x.setWidth 32 + y.setWidth 32 <<< 8 = (y ++ x : BitVec 16).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina8_8' (x : BitVec 8) (y : BitVec 8) :
-    y.setWidth 32 <<< 8 + x.setWidth 32 = (y ++ x : BitVec 16).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino8_8 (x : BitVec 8) (y : BitVec 8) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 8 = z ||| (y ++ x : BitVec 16).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr8_8 (x : BitVec 8) (y : BitVec 8) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 8 ||| z) = (y ++ x : BitVec 16).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-@[a64_val] theorem join16_8 (x : BitVec 16) (y : BitVec 8) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 16 = (y ++ x : BitVec 24).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join16_8' (x : BitVec 16) (y : BitVec 8) :
-    y.setWidth 32 <<< 16 ||| x.setWidth 32 = (y ++ x : BitVec 24).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina16_8 (x : BitVec 16) (y : BitVec 8) :
-    x.setWidth 32 + y.setWidth 32 <<< 16 = (y ++ x : BitVec 24).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina16_8' (x : BitVec 16) (y : BitVec 8) :
-    y.setWidth 32 <<< 16 + x.setWidth 32 = (y ++ x : BitVec 24).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino16_8 (x : BitVec 16) (y : BitVec 8) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 16 = z ||| (y ++ x : BitVec 24).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr16_8 (x : BitVec 16) (y : BitVec 8) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 16 ||| z) = (y ++ x : BitVec 24).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-@[a64_val] theorem join24_8 (x : BitVec 24) (y : BitVec 8) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 24 = (y ++ x : BitVec 32).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join24_8' (x : BitVec 24) (y : BitVec 8) :
-    y.setWidth 32 <<< 24 ||| x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina24_8 (x : BitVec 24) (y : BitVec 8) :
-    x.setWidth 32 + y.setWidth 32 <<< 24 = (y ++ x : BitVec 32).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina24_8' (x : BitVec 24) (y : BitVec 8) :
-    y.setWidth 32 <<< 24 + x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino24_8 (x : BitVec 24) (y : BitVec 8) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 24 = z ||| (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr24_8 (x : BitVec 24) (y : BitVec 8) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 24 ||| z) = (y ++ x : BitVec 32).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-@[a64_val] theorem join16_16 (x : BitVec 16) (y : BitVec 16) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 16 = (y ++ x : BitVec 32).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join16_16' (x : BitVec 16) (y : BitVec 16) :
-    y.setWidth 32 <<< 16 ||| x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina16_16 (x : BitVec 16) (y : BitVec 16) :
-    x.setWidth 32 + y.setWidth 32 <<< 16 = (y ++ x : BitVec 32).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina16_16' (x : BitVec 16) (y : BitVec 16) :
-    y.setWidth 32 <<< 16 + x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino16_16 (x : BitVec 16) (y : BitVec 16) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 16 = z ||| (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr16_16 (x : BitVec 16) (y : BitVec 16) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 16 ||| z) = (y ++ x : BitVec 32).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-@[a64_val] theorem join8_24 (x : BitVec 8) (y : BitVec 24) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 8 = (y ++ x : BitVec 32).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join8_24' (x : BitVec 8) (y : BitVec 24) :
-    y.setWidth 32 <<< 8 ||| x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina8_24 (x : BitVec 8) (y : BitVec 24) :
-    x.setWidth 32 + y.setWidth 32 <<< 8 = (y ++ x : BitVec 32).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina8_24' (x : BitVec 8) (y : BitVec 24) :
-    y.setWidth 32 <<< 8 + x.setWidth 32 = (y ++ x : BitVec 32).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino8_24 (x : BitVec 8) (y : BitVec 24) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 8 = z ||| (y ++ x : BitVec 32).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr8_24 (x : BitVec 8) (y : BitVec 24) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 8 ||| z) = (y ++ x : BitVec 32).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-@[a64_val] theorem join8_16 (x : BitVec 8) (y : BitVec 16) :
-    x.setWidth 32 ||| y.setWidth 32 <<< 8 = (y ++ x : BitVec 24).setWidth 32 := join x y (by omega)
-@[a64_val] theorem join8_16' (x : BitVec 8) (y : BitVec 16) :
-    y.setWidth 32 <<< 8 ||| x.setWidth 32 = (y ++ x : BitVec 24).setWidth 32 := (BitVec.or_comm _ _).trans (join x y (by omega))
-@[a64_val] theorem joina8_16 (x : BitVec 8) (y : BitVec 16) :
-    x.setWidth 32 + y.setWidth 32 <<< 8 = (y ++ x : BitVec 24).setWidth 32 := (join_add x y).trans (join x y (by omega))
-@[a64_val] theorem joina8_16' (x : BitVec 8) (y : BitVec 16) :
-    y.setWidth 32 <<< 8 + x.setWidth 32 = (y ++ x : BitVec 24).setWidth 32 := (BitVec.add_comm _ _).trans ((join_add x y).trans (join x y (by omega)))
-@[a64_val] theorem joino8_16 (x : BitVec 8) (y : BitVec 16) (z : Word) :
-    z ||| x.setWidth 32 ||| y.setWidth 32 <<< 8 = z ||| (y ++ x : BitVec 24).setWidth 32 := (BitVec.or_assoc _ _ _).trans (congrArg (z ||| ·) (join x y (by omega)))
-@[a64_val] theorem joinr8_16 (x : BitVec 8) (y : BitVec 16) (z : Word) :
-    x.setWidth 32 ||| (y.setWidth 32 <<< 8 ||| z) = (y ++ x : BitVec 24).setWidth 32 ||| z := (BitVec.or_assoc _ _ _).symm.trans (congrArg (· ||| z) (join x y (by omega)))
-
 @[a64_val] theorem low_app {m k : Nat} (x : BitVec m) (y : BitVec k) : (y ++ x).setWidth m = x := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [BitVec.getLsbD_append, hi]
 
@@ -177,18 +112,18 @@ theorem toNat_app {m k : Nat} (x : BitVec m) (y : BitVec k) : (y ++ x).toNat = y
     ((if p then a else b) = BitVec.ofNat w k) = ((p ∧ a = BitVec.ofNat w k) ∨ (¬ p ∧ b = BitVec.ofNat w k)) := by
   by_cases h : p <;> simp [h]
 
-@[a64_val] theorem subFlags_c (a b r : Word) : (subFlags a b r).c = decide (b ≤ a) := rfl
-@[a64_val] theorem logicFlags_c (f : Flags) (c : Bool) (r : Word) : (logicFlags f c r).c = c := rfl
-@[a64_val] theorem addFlags_c (a b r : Word) (c : Bool) : (addFlags a b c r).c = decide (2 ^ 32 ≤ a.toNat + b.toNat + c.toNat) := rfl
-@[a64_val] theorem sbcFlags_c (a b r : Word) (c : Bool) : (sbcFlags a b c r).c = decide (b.toNat + (!c).toNat ≤ a.toNat) := rfl
+@[a64_val] theorem subFlags_c {w : Nat} (a b r : BitVec w) : (subFlags a b r).c = decide (b ≤ a) := rfl
+@[a64_val] theorem logicFlags_c {w : Nat} (r : BitVec w) : (logicFlags r).c = false := rfl
+@[a64_val] theorem addFlags_c {w : Nat} (a b r : BitVec w) (c : Bool) : (addFlags a b c r).c = decide (2 ^ w ≤ a.toNat + b.toNat + c.toNat) := rfl
+@[a64_val] theorem sbcFlags_c {w : Nat} (a b r : BitVec w) (c : Bool) : (sbcFlags a b c r).c = decide (b.toNat + (!c).toNat ≤ a.toNat) := rfl
 @[a64_val] theorem ite_c (p : Prop) [Decidable p] (f g : Flags) : (if p then f else g).c = if p then f.c else g.c := by split <;> rfl
 /-- Aligned addresses of a segment. -/
-theorem align_and {b : Word} {t : Nat} (hb : (b.toNat + t) % 8 = 0) (ht : t % 8 = 0) (k : Nat) :
-    (k % 4 = 0 → (b + BitVec.ofNat 32 k) &&& 0xFFFFFFFC#32 = b + BitVec.ofNat 32 k) ∧
-    (k % 8 = 0 → (b + BitVec.ofNat 32 k) &&& 0xFFFFFFF8#32 = b + BitVec.ofNat 32 k) ∧
-    (k % 4 = 0 → (b + BitVec.ofNat 32 k) &&& 3#32 = 0#32) ∧
-    ((b + BitVec.ofNat 32 k) &&& 7#32 = BitVec.ofNat 32 (k % 8)) := by
-  have hi (n : Nat) (hn : n < 32) (x : Word) (h : x.toNat % 2 ^ n = 0) : x &&& (BitVec.allOnes 32 <<< n) = x := by
+theorem align_and {b : Word} {t : Nat} (hb : (b.toNat + t) % 16 = 0) (ht : t % 16 = 0) (k : Nat) :
+    (k % 8 = 0 → (b + BitVec.ofNat 64 k) &&& 0xFFFFFFFFFFFFFFF8#64 = b + BitVec.ofNat 64 k) ∧
+    (k % 16 = 0 → (b + BitVec.ofNat 64 k) &&& 0xFFFFFFFFFFFFFFF0#64 = b + BitVec.ofNat 64 k) ∧
+    (b + BitVec.ofNat 64 k).setWidth 3 = BitVec.ofNat 3 k ∧
+    (b + BitVec.ofNat 64 k).setWidth 4 = BitVec.ofNat 4 k := by
+  have hi (n : Nat) (hn : n < 64) (x : Word) (h : x.toNat % 2 ^ n = 0) : x &&& (BitVec.allOnes 64 <<< n) = x := by
     apply BitVec.eq_of_getLsbD_eq; intro i hi
     simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_allOnes, hi, decide_true, Bool.true_and]
     by_cases h1 : i < n
@@ -197,41 +132,15 @@ theorem align_and {b : Word} {t : Nat} (hb : (b.toNat + t) % 8 = 0) (ht : t % 8 
         rw [h] at this; simp only [h1, decide_true, Bool.true_and, Nat.zero_testBit] at this
         exact this.symm
       simp [this]
-    · simp [h1, show i - n < 32 by omega]
-  have lo (n : Nat) (hn : n < 32) (x : Word) : x &&& BitVec.ofNat 32 (2 ^ n - 1) = BitVec.ofNat 32 (x.toNat % 2 ^ n) := by
-    apply BitVec.eq_of_toNat_eq
-    have : 2 ^ n < 2 ^ 32 := Nat.pow_lt_pow_right (by omega) hn
-    have h0 := Nat.pos_of_ne_zero (n := 2 ^ n) (by simp)
-    rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (a := 2 ^ n - 1) (by omega), Nat.and_two_pow_sub_one_eq_mod,
-      BitVec.toNat_ofNat, Nat.mod_eq_of_lt (a := x.toNat % 2 ^ n)]
-    have := Nat.mod_lt x.toNat h0; omega
-  have hs : (b + BitVec.ofNat 32 k).toNat % 8 = k % 8 := by
+    · simp [h1, show i - n < 64 by omega]
+  have hs : (b + BitVec.ofNat 64 k).toNat % 16 = k % 16 := by
     rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-  refine ⟨fun h => hi 2 (by omega) _ (by omega), fun h => hi 3 (by omega) _ (by omega), fun h => ?_, ?_⟩
-  · have := lo 2 (by omega) (b + BitVec.ofNat 32 k); simp only [show 2 ^ 2 = 4 from rfl] at this; rw [this]
-    rw [show (b + BitVec.ofNat 32 k).toNat % 4 = 0 by omega]
-  · have := lo 3 (by omega) (b + BitVec.ofNat 32 k); simp only [show 2 ^ 3 = 8 from rfl] at this; rw [this, hs]
-
-section
-variable (x : Word)
-theorem toNat_lo (n : Nat) (h : n < 32) : (x &&& BitVec.ofNat 32 (2 ^ n - 1)).toNat = x.toNat % 2 ^ n := by
-  have : 2 ^ n < 2 ^ 32 := Nat.pow_lt_pow_right (by omega) h
-  have h0 := Nat.pos_of_ne_zero (n := 2 ^ n) (by simp)
-  rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (a := 2 ^ n - 1) (by omega), Nat.and_two_pow_sub_one_eq_mod]
-theorem toNat_m1 : (x &&& 1#32).toNat = x.toNat % 2 := toNat_lo x 1 (by omega)
-theorem toNat_m3 : (x &&& 3#32).toNat = x.toNat % 4 := toNat_lo x 2 (by omega)
-theorem toNat_m7 : (x &&& 7#32).toNat = x.toNat % 8 := toNat_lo x 3 (by omega)
-theorem toNat_m15 : (x &&& 15#32).toNat = x.toNat % 16 := toNat_lo x 4 (by omega)
-theorem toNat_m31 : (x &&& 31#32).toNat = x.toNat % 32 := toNat_lo x 5 (by omega)
-theorem toNat_m63 : (x &&& 63#32).toNat = x.toNat % 64 := toNat_lo x 6 (by omega)
-theorem toNat_m2147483647 : (x &&& 2147483647#32).toNat = x.toNat % 2147483648 := toNat_lo x 31 (by omega)
-theorem toNat_m127 : (x &&& 127#32).toNat = x.toNat % 128 := toNat_lo x 7 (by omega)
-end
+  refine ⟨fun h => hi 3 (by omega) _ (by omega), fun h => hi 4 (by omega) _ (by omega), ?_, ?_⟩ <;>
+    (apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat]; omega)
 
 theorem toNat_up' {w n : Nat} (x : BitVec w) (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
   rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) h))]
-theorem toNat_pair' (hi lo : Word) : (hi ++ lo : BitVec 64).toNat = hi.toNat * 4294967296 + lo.toNat := by
-  rw [BitVec.toNat_append, ← Nat.shiftLeft_add_eq_or_of_lt lo.isLt, Nat.shiftLeft_eq]
+theorem toNat_pair' (hi lo : Half) : (hi ++ lo : BitVec 64).toNat = hi.toNat * 4294967296 + lo.toNat := toNat_app lo hi
 
 theorem field0 (n k : Nat) : n / 1 % k * 1 = n % k := by simp
 theorem toNat_field {w : Nat} (x : BitVec w) (a b : Nat) (h : a + b ≤ w) :
@@ -247,16 +156,16 @@ theorem toNat_field {w : Nat} (x : BitVec w) (a b : Nat) (h : a + b ≤ w) :
   by_cases h1 : b ≤ i
   · simp [h1, Nat.sub_add_cancel h1, Bool.and_comm]
   · simp [h1]
-theorem toNat_ror (x : Word) (r : Nat) (h : r < 32) :
-    (x.rotateRight r).toNat = x.toNat / 2 ^ r + x.toNat % 2 ^ r * 2 ^ (32 - r) := by
+theorem toNat_ror {w : Nat} (x : BitVec w) (r : Nat) (h : r < w) :
+    (x.rotateRight r).toNat = x.toNat / 2 ^ r + x.toNat % 2 ^ r * 2 ^ (w - r) := by
   have hx := x.isLt
-  have hp : 2 ^ r * 2 ^ (32 - r) = 2 ^ 32 := by rw [← Nat.pow_add]; congr 1; omega
-  have hd : x.toNat / 2 ^ r < 2 ^ (32 - r) := by
+  have hp : 2 ^ r * 2 ^ (w - r) = 2 ^ w := by rw [← Nat.pow_add]; congr 1; omega
+  have hd : x.toNat / 2 ^ r < 2 ^ (w - r) := by
     rw [Nat.div_lt_iff_lt_mul (Nat.two_pow_pos r), Nat.mul_comm, hp]; exact hx
-  have e : (x.rotateRight r).toNat = x.toNat % 2 ^ r * 2 ^ (32 - r) + x.toNat / 2 ^ r := by
+  have e : (x.rotateRight r).toNat = x.toNat % 2 ^ r * 2 ^ (w - r) + x.toNat / 2 ^ r := by
     rw [BitVec.rotateRight_def, BitVec.toNat_or, BitVec.toNat_ushiftRight, BitVec.toNat_shiftLeft, Nat.mod_eq_of_lt h, Nat.shiftRight_eq_div_pow,
       Nat.shiftLeft_eq]
-    have e1 : x.toNat * 2 ^ (32 - r) % 2 ^ 32 = x.toNat % 2 ^ r * 2 ^ (32 - r) := by
+    have e1 : x.toNat * 2 ^ (w - r) % 2 ^ w = x.toNat % 2 ^ r * 2 ^ (w - r) := by
       rw [← hp, Nat.mul_mod_mul_right]
     rw [e1, Nat.or_comm, ← Nat.shiftLeft_eq, ← Nat.shiftLeft_add_eq_or_of_lt hd]
   rw [e, Nat.add_comm]
@@ -274,10 +183,82 @@ theorem ext_up {w n s l : Nat} (x : BitVec w) (h : s + l ≤ n) : (x.setWidth n)
   simp [BitVec.getLsbD_extractLsb', hi, show s + i < n by omega]
 attribute [a64_val] BitVec.setWidth_and BitVec.setWidth_or BitVec.setWidth_xor
 attribute [a64_val] ext_low ext_high ext_all ext_up
+@[a64_val] theorem ext_zero {w l : Nat} (x : BitVec w) : x.extractLsb' 0 l = x.setWidth l := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi]
+@[a64_val] theorem ext_ext {w s l s' l' : Nat} (x : BitVec w) (h : s' + l' ≤ l) : (x.extractLsb' s l).extractLsb' s' l' = x.extractLsb' (s + s') l' := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [BitVec.getLsbD_extractLsb', hi, show s' + i < l by omega, Nat.add_assoc]
+@[a64_val] theorem set_ext {w s l k : Nat} (x : BitVec w) (h : k ≤ l) : (x.extractLsb' s l).setWidth k = x.extractLsb' s k := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [BitVec.getLsbD_extractLsb', hi, show i < l by omega]
+/-- Two neighbouring fields of one word. -/
+theorem ext_join {w s l k : Nat} (x : BitVec w) : x.extractLsb' (s + l) k ++ x.extractLsb' s l = x.extractLsb' s (k + l) := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb', hi, decide_true, Bool.true_and]
+  by_cases h : i < l
+  · simp [h]
+  · simp [h, show i - l < k by omega, show s + l + (i - l) = s + i by omega]
+theorem ext_join0 {w l k : Nat} (x : BitVec w) : x.extractLsb' l k ++ x.setWidth l = x.setWidth (k + l) := by
+  have := ext_join (s := 0) (l := l) (k := k) x; simpa [ext_zero] using this
+
+/-! The low half of a 64-bit value. -/
+section
+variable (x y : Word)
+@[a64_val] theorem lo_add : (x + y).setWidth 32 = x.setWidth 32 + y.setWidth 32 := BitVec.setWidth_add _ _ (by omega)
+@[a64_val] theorem lo_mul : (x * y).setWidth 32 = x.setWidth 32 * y.setWidth 32 := BitVec.setWidth_mul _ _ (by omega)
+@[a64_val] theorem lo_neg : (-x).setWidth 32 = -x.setWidth 32 := by
+  have h := lo_mul (-1#64) x
+  rw [BitVec.neg_mul, BitVec.one_mul] at h; rw [h, show (-1#64).setWidth 32 = -1#32 from rfl, BitVec.neg_mul, BitVec.one_mul]
+@[a64_val] theorem lo_sub : (x - y).setWidth 32 = x.setWidth 32 - y.setWidth 32 := by
+  rw [BitVec.sub_eq_add_neg, lo_add, lo_neg, ← BitVec.sub_eq_add_neg]
+@[a64_val] theorem lo_not : (~~~x).setWidth 32 = ~~~x.setWidth 32 := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi, show i < 64 by omega]
+@[a64_val] theorem lo_shl (k : Nat) : (x <<< k).setWidth 32 = x.setWidth 32 <<< k := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp [hi, show i < 64 by omega, show i - k < 32 by omega]
+@[a64_val] theorem lo_shr (k : Nat) : (x >>> k).setWidth 32 = x.extractLsb' k 32 := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi]
+end
+@[a64_val] theorem lo_sext {w : Nat} (x : BitVec w) : (x.signExtend 64).setWidth 32 = x.signExtend 32 := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_signExtend, hi, decide_true, Bool.true_and, show i < 64 by omega]
+@[a64_val] theorem sext_same {w : Nat} (x : BitVec w) : x.signExtend w = x := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi, BitVec.getLsbD_signExtend]
+@[a64_val] theorem setWidth_ite {w n : Nat} (p : Prop) [Decidable p] (a b : BitVec w) : (if p then a else b).setWidth n = if p then a.setWidth n else b.setWidth n := by
+  split <;> rfl
+@[a64_val] theorem setWidth_trunc {w n k : Nat} (x : BitVec w) (h : k ≤ n) : (x.setWidth n).setWidth k = x.setWidth k := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi, show i < n by omega]
+
+/-! Conditions on a zero-extended value. -/
+section
+variable {w n : Nat} (x y : BitVec w)
+theorem up_num (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
+  rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) h))]
+@[a64_val] theorem up_eq (h : w ≤ n) : (x.setWidth n = y.setWidth n) = (x = y) := by
+  rw [← BitVec.toNat_inj, up_num x h, up_num y h, BitVec.toNat_inj]
+@[a64_val] theorem up_lt (h : w ≤ n) : (x.setWidth n < y.setWidth n) = (x < y) := by simp only [BitVec.lt_def, up_num _ h]
+@[a64_val] theorem up_le (h : w ≤ n) : (x.setWidth n ≤ y.setWidth n) = (x ≤ y) := by simp only [BitVec.le_def, up_num _ h]
+theorem lit_num {k : Nat} (h : w ≤ n) (hk : k < 2 ^ w) : (BitVec.ofNat n k).toNat = k ∧ (BitVec.ofNat w k).toNat = k := by
+  have := Nat.pow_le_pow_right (n := 2) (by omega) h
+  rw [BitVec.toNat_ofNat, BitVec.toNat_ofNat]; exact ⟨Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt hk⟩
+@[a64_val] theorem up_lt_lit (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) : (x.setWidth n < BitVec.ofNat n k) = (x < BitVec.ofNat w k) := by
+  simp only [BitVec.lt_def, up_num _ h, lit_num h hk]
+@[a64_val] theorem up_le_lit (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) : (x.setWidth n ≤ BitVec.ofNat n k) = (x ≤ BitVec.ofNat w k) := by
+  simp only [BitVec.le_def, up_num _ h, lit_num h hk]
+@[a64_val] theorem lit_lt_up (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) : (BitVec.ofNat n k < x.setWidth n) = (BitVec.ofNat w k < x) := by
+  simp only [BitVec.lt_def, up_num _ h, lit_num h hk]
+@[a64_val] theorem lit_le_up (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) : (BitVec.ofNat n k ≤ x.setWidth n) = (BitVec.ofNat w k ≤ x) := by
+  simp only [BitVec.le_def, up_num _ h, lit_num h hk]
+end
+/-- A tested bit, as a number. -/
+@[a64_val] theorem bit_eq {w : Nat} (x : BitVec w) (i : Nat) (b : Bool) : ((x.getLsbD i == b) = true) = (if b = true then x.toNat / 2 ^ i % 2 = 1 else x.toNat / 2 ^ i % 2 = 0) := by
+  rw [BitVec.getLsbD, Nat.testBit_eq_decide_div_mod_eq]
+  have := Nat.mod_two_eq_zero_or_one (x.toNat / 2 ^ i)
+  cases b <;> simp
 @[a64_val] theorem ext_shr {w s l r : Nat} (x : BitVec w) : (x >>> r).extractLsb' s l = x.extractLsb' (r + s) l := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp [BitVec.getLsbD_extractLsb', hi, Nat.add_assoc]
-theorem set_low (x : Word) : x.setWidth 8 = x.extractLsb' 0 8 := by
+theorem set_low {w : Nat} (x : BitVec w) : x.setWidth 8 = x.extractLsb' 0 8 := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [BitVec.getLsbD_extractLsb', BitVec.getLsbD_setWidth, hi]
 theorem ofNat_byte (n : Nat) (x : Byte) (h : n % 256 = x.toNat) : BitVec.ofNat 8 n = x := by
   apply BitVec.eq_of_toNat_eq; simpa using h
@@ -285,37 +266,45 @@ theorem ofNat_byte (n : Nat) (x : Byte) (h : n % 256 = x.toNat) : BitVec.ofNat 8
 theorem set_app {k m n : Nat} (y : BitVec k) (x : BitVec m) (h : n ≤ m) : (y ++ x).setWidth n = x.setWidth n := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_append, hi, decide_true, Bool.true_and]; rw [ite_eq_left (by omega)]
-theorem shr_app' {k m r : Nat} (y : BitVec k) (x : BitVec m) (h : k + m ≤ 32) (hr : m ≤ r) :
-    ((y ++ x).setWidth 32) >>> r = (y.setWidth 32) >>> (r - m) := by
+theorem shr_app' {n k m r : Nat} (y : BitVec k) (x : BitVec m) (h : k + m ≤ n) (hr : m ≤ r) :
+    ((y ++ x).setWidth n) >>> r = (y.setWidth n) >>> (r - m) := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_append]
   rw [ite_eq_right (by omega), show r - m + i = r + i - m by omega]
-  by_cases h1 : r + i < 32
-  · simp [h1, show r + i - m < 32 by omega]
+  by_cases h1 : r + i < n
+  · simp [h1, show r + i - m < n by omega]
   · simp only [h1, decide_false, Bool.false_and]; symm; rw [BitVec.getLsbD_of_ge y _ (by omega), Bool.and_false]
-theorem shr_self (a : Word) (r : Nat) : a >>> r = (a.setWidth 32) >>> r := by rw [BitVec.setWidth_eq]
+theorem shr_self {n : Nat} (a : BitVec n) (r : Nat) : a >>> r = (a.setWidth n) >>> r := by rw [BitVec.setWidth_eq]
 
 theorem mul_bound {m n : Nat} (x : BitVec m) (y : BitVec n) : x.toNat * y.toNat ≤ (2 ^ m - 1) * (2 ^ n - 1) :=
   Nat.mul_le_mul (Nat.le_sub_one_of_lt x.isLt) (Nat.le_sub_one_of_lt y.isLt)
 theorem toNat_ite {w : Nat} (p : Prop) [Decidable p] (a b : BitVec w) : (if p then a else b).toNat = if p then a.toNat else b.toNat := by
   split <;> rfl
 
-theorem zero_ne (x : Word) : (0 = x) = (x = 0#32) := propext eq_comm
-theorem lit_eq (k : Nat) (x : Word) : (BitVec.ofNat 32 k = x) = (x = BitVec.ofNat 32 k) := propext eq_comm
+theorem zero_ne (x : Word) : (0 = x) = (x = 0#64) := propext eq_comm
+theorem lit_eq (k : Nat) (x : Word) : (BitVec.ofNat 64 k = x) = (x = BitVec.ofNat 64 k) := propext eq_comm
 
-theorem and_mask {n : Nat} (x : Word) (h : n < 32) : x &&& BitVec.ofNat 32 (2 ^ n - 1) = (x.setWidth n).setWidth 32 := by
-  apply BitVec.eq_of_toNat_eq
-  have : 2 ^ n < 2 ^ 32 := Nat.pow_lt_pow_right (by omega) h
-  have := Nat.pos_of_ne_zero (n := 2 ^ n) (by simp)
-  rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (a := 2 ^ n - 1) (by omega), Nat.and_two_pow_sub_one_eq_mod,
-    BitVec.toNat_setWidth, BitVec.toNat_setWidth]
-  have := Nat.mod_lt x.toNat (show 2 ^ n > 0 by omega)
-  rw [Nat.mod_eq_of_lt (a := x.toNat % 2 ^ n) (by omega)]
-@[a64_val] theorem and_ff (x : Word) : x &&& 0xFF#32 = (x.setWidth 8).setWidth 32 := and_mask x (n := 8) (by decide)
-@[a64_val] theorem and_ffff (x : Word) : x &&& 0xFFFF#32 = (x.setWidth 16).setWidth 32 := and_mask x (n := 16) (by decide)
-theorem and_1 (x : Word) : x &&& 1#32 = (x.setWidth 1).setWidth 32 := and_mask x (n := 1) (by decide)
-theorem and_1' (x : Word) : 1#32 &&& x = (x.setWidth 1).setWidth 32 := by rw [BitVec.and_comm]; exact and_1 x
-@[a64_val] theorem and_ff' (x : Word) : 0xFF#32 &&& x = (x.setWidth 8).setWidth 32 := by rw [BitVec.and_comm]; exact and_ff x
+theorem and_mask {w : Nat} (n : Nat) (x : BitVec w) (h : n ≤ w) : x &&& BitVec.ofNat w (2 ^ n - 1) = (x.setWidth n).setWidth w := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have := ones_bit (n := w) (k := n) (i := i) h
+  simp only [ones] at this
+  simp only [BitVec.getLsbD_and, this, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]; exact Bool.and_comm _ _
+/-- A mask that keeps all bits of the narrower value. -/
+theorem mask_all {k n : Nat} (y : BitVec k) (m : BitVec n) (h : m.setWidth k = BitVec.allOnes k) (hk : k ≤ n) : y.setWidth n &&& m = y.setWidth n := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and]
+  by_cases h1 : i < k
+  · have := congrArg (·.getLsbD i) h; simp only [BitVec.getLsbD_setWidth, h1, decide_true, Bool.true_and, BitVec.getLsbD_allOnes] at this
+    rw [this, Bool.and_true]
+  · rw [BitVec.getLsbD_of_ge y i (by omega), Bool.false_and]
+/-- A mask that keeps no bit of the narrower value. -/
+theorem mask_none {k n : Nat} (y : BitVec k) (m : BitVec n) (h : m.setWidth k = 0#k) : y.setWidth n &&& m = 0#n := by
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  simp only [BitVec.getLsbD_and, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and, BitVec.getLsbD_zero]
+  by_cases h1 : i < k
+  · have := congrArg (·.getLsbD i) h; simp only [BitVec.getLsbD_setWidth, h1, decide_true, Bool.true_and, BitVec.getLsbD_zero] at this
+    rw [this, Bool.and_false]
+  · rw [BitVec.getLsbD_of_ge y i (by omega), Bool.false_and]
 
 @[a64_val] theorem setWidth_low {w n : Nat} (x : BitVec w) (h : w ≤ n) : (x.setWidth n).setWidth w = x := by
   apply BitVec.eq_of_toNat_eq
@@ -352,20 +341,34 @@ open Lean Meta Simp Arm64.Machine
 structure LinSt where
   atoms : Array Expr := #[]
 
-def wordLit (n : Nat) : Expr := mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 32) (mkNatLit n)
+def bvTy (w : Nat) : Expr := mkApp (mkConst ``BitVec) (mkNatLit w)
+def litW (w n : Nat) : Expr := mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit w) (mkNatLit n)
+/-- A 64-bit literal. -/
+def wordLit (n : Nat) : Expr := litW 64 n
 
+/-- The number of a literal of any width. -/
 def wordLit? (e : Expr) : Option Nat :=
   if e.isAppOfArity ``BitVec.ofNat 2 then
     match e.appFn!.appArg!.nat?, e.appArg!.nat? with
     | some w, some n => some (n % 2 ^ w)
     | _, _ => none
   else if e.isAppOfArity ``OfNat.ofNat 3 && e.appFn!.appFn!.appArg!.isConstOf ``Word then
-    e.appFn!.appArg!.rawNatLit?.map (· % 2 ^ 32)
+    e.appFn!.appArg!.rawNatLit?.map (· % 2 ^ 64)
   else if e.isAppOfArity ``OfNat.ofNat 3 && e.appFn!.appFn!.appArg!.isAppOf ``BitVec then
     match e.appFn!.appFn!.appArg!.appArg!.nat?, e.appFn!.appArg!.rawNatLit? with
     | some w, some n => some (n % 2 ^ w)
     | _, _ => none
   else none
+
+/-- Width of the type `BitVec w`, `Word`, `Half`. -/
+def tyWidth? (ty : Expr) : Option Nat :=
+  if ty.isAppOfArity ``BitVec 1 then ty.appArg!.nat? <|> ty.appArg!.rawNatLit?
+  else if ty.isConstOf ``Word then some 64 else if ty.isConstOf ``Half then some 32 else if ty.isConstOf ``Byte then some 8 else none
+def widthOf? (e : Expr) : MetaM (Option Nat) := do
+  let ty ← inferType e
+  match tyWidth? ty with
+  | some w => return some w
+  | none => return tyWidth? (← whnfR ty)
 
 /-- Deep term, and its coefficients (constant, atoms). -/
 partial def parseLin (e : Expr) : StateM LinSt Expr := do
@@ -386,52 +389,53 @@ where
     | some i => return mkApp (mkConst ``Lin.atom) (mkNatLit i)
     | none => set { atoms := s.atoms.push e : LinSt }; return mkApp (mkConst ``Lin.atom) (mkNatLit s.atoms.size)
 
-partial def polyOf (e : Expr) (n : Nat) : Array Nat :=
-  let m := 2 ^ 32
+/-- Coefficients modulo `2 ^ w` of a term with `n` atoms. -/
+partial def polyOf (e : Expr) (n : Nat) (w : Nat := 64) : Array Nat :=
+  let m := 2 ^ w
   let z := Array.replicate (n + 1) 0
   let nat (e : Expr) := e.rawNatLit?.getD (e.nat?.getD 0)
   match e.getAppFnArgs with
-  | (``Lin.atom, #[i]) => z.set! (nat i + 1) 1
-  | (``Lin.lit, #[k]) => z.set! 0 (nat k)
-  | (``Lin.add, #[a, b]) => Array.zipWith (fun x y => (x + y) % m) (polyOf a n) (polyOf b n)
-  | (``Lin.sub, #[a, b]) => Array.zipWith (fun x y => (x + (m - y)) % m) (polyOf a n) (polyOf b n)
-  | (``Lin.neg, #[a]) => (polyOf a n).map fun x => (m - x) % m
-  | (``Lin.not, #[a]) => let p := (polyOf a n).map fun x => (m - x) % m; p.set! 0 ((p[0]! + m - 1) % m)
-  | (``Lin.mul, #[a, k]) => (polyOf a n).map fun x => x * nat k % m
+  | (``Lin.atom, #[i]) => z.set! (nat i + 1) (1 % m)
+  | (``Lin.lit, #[k]) => z.set! 0 (nat k % m)
+  | (``Lin.add, #[a, b]) => Array.zipWith (fun x y => (x + y) % m) (polyOf a n w) (polyOf b n w)
+  | (``Lin.sub, #[a, b]) => Array.zipWith (fun x y => (x + (m - y)) % m) (polyOf a n w) (polyOf b n w)
+  | (``Lin.neg, #[a]) => (polyOf a n w).map fun x => (m - x) % m
+  | (``Lin.not, #[a]) => let p := (polyOf a n w).map fun x => (m - x) % m; p.set! 0 ((p[0]! + m - 1) % m)
+  | (``Lin.mul, #[a, k]) => (polyOf a n w).map fun x => x * nat k % m
   | _ => z
 
-def wordTy : Expr := mkApp (mkConst ``BitVec) (mkNatLit 32)
-def wBin (inst op : Name) (hop : Name) (a b : Expr) : Expr :=
-  mkApp6 (mkConst hop [0, 0, 0]) wordTy wordTy wordTy
-    (mkApp2 (mkConst inst [0]) wordTy (mkApp (mkConst op) (mkNatLit 32))) a b
-def wAdd (a b : Expr) : Expr := wBin ``instHAdd ``BitVec.instAdd ``HAdd.hAdd a b
-def wSub (a b : Expr) : Expr := wBin ``instHSub ``BitVec.instSub ``HSub.hSub a b
-def wMul (a b : Expr) : Expr := wBin ``instHMul ``BitVec.instMul ``HMul.hMul a b
-def wNeg (a : Expr) : Expr := mkApp3 (mkConst ``Neg.neg [0]) wordTy (mkApp (mkConst ``BitVec.instNeg) (mkNatLit 32)) a
+def wordTy : Expr := bvTy 64
+def bBin (w : Nat) (inst op : Name) (hop : Name) (a b : Expr) : Expr :=
+  mkApp6 (mkConst hop [0, 0, 0]) (bvTy w) (bvTy w) (bvTy w)
+    (mkApp2 (mkConst inst [0]) (bvTy w) (mkApp (mkConst op) (mkNatLit w))) a b
+def bAdd (w : Nat) (a b : Expr) : Expr := bBin w ``instHAdd ``BitVec.instAdd ``HAdd.hAdd a b
+def bSub (w : Nat) (a b : Expr) : Expr := bBin w ``instHSub ``BitVec.instSub ``HSub.hSub a b
+def bMul (w : Nat) (a b : Expr) : Expr := bBin w ``instHMul ``BitVec.instMul ``HMul.hMul a b
+def bNeg (w : Nat) (a : Expr) : Expr := mkApp3 (mkConst ``Neg.neg [0]) (bvTy w) (mkApp (mkConst ``BitVec.instNeg) (mkNatLit w)) a
+def wAdd := bAdd 64
 
-/-- Canonical sum: atoms with small coefficients, then those that are subtracted, constant last. `first`: this atom goes
-in front and is left out of the parentheses. -/
-def buildLin (atoms : Array Expr) (p : Array Nat) : Expr := Id.run do
-  let m := 2 ^ 32
+/-- Canonical sum: atoms with small coefficients, then those that are subtracted, constant last. -/
+def buildLin (atoms : Array Expr) (p : Array Nat) (w : Nat := 64) : Expr := Id.run do
+  let m := 2 ^ w
   let order := (Array.range atoms.size).qsort fun i j => Expr.lt atoms[i]! atoms[j]!
   let mut acc : Option Expr := none
   for i in order do
     let c := p[i + 1]!
-    if c != 0 && c < 2 ^ 31 then
-      let t := if c == 1 then atoms[i]! else wMul (wordLit c) atoms[i]!
-      acc := some (match acc with | none => t | some a => wAdd a t)
+    if c != 0 && 2 * c < m || c == 1 then
+      let t := if c == 1 then atoms[i]! else bMul w (litW w c) atoms[i]!
+      acc := some (match acc with | none => t | some a => bAdd w a t)
   let mut k := p[0]!
   for i in order do
     let c := p[i + 1]!
-    if c ≥ 2 ^ 31 then
+    if 2 * c ≥ m && c != 1 then
       let c := m - c
-      let t := if c == 1 then atoms[i]! else wMul (wordLit c) atoms[i]!
+      let t := if c == 1 then atoms[i]! else bMul w (litW w c) atoms[i]!
       match acc with
-      | none => if k == 0 then acc := some (wNeg t) else acc := some (wSub (wordLit k) t); k := 0
-      | some a => acc := some (wSub a t)
+      | none => if k == 0 then acc := some (bNeg w t) else acc := some (bSub w (litW w k) t); k := 0
+      | some a => acc := some (bSub w a t)
   match acc with
-  | none => return wordLit k
-  | some a => return if k == 0 then a else wAdd a (wordLit k)
+  | none => return litW w k
+  | some a => return if k == 0 then a else bAdd w a (litW w k)
 
 /-- Work on `raw` with the values `vals` replaced by variables: `mk` gives `new` and a proof of `raw = new` there.
 The kernel then never has to look inside a value, where a condition on unknown words could make evaluation explode. -/
@@ -455,30 +459,33 @@ def absEq {m : Type → Type} [Monad m] [MonadControlT MetaM m] [MonadLiftT Meta
       return (new'.replaceFVars xs vs', mkAppN (← mkLambdaFVars xs body) vs') : MetaM (Expr × Expr))
     return r
 
-/-- Proof that two sums are equal, if they are. -/
-def linEq? (a b : Expr) : MetaM (Option Expr) := do
+/-- Proof that two sums of words of width `w` are equal, if they are. -/
+def linEq? (a b : Expr) (w : Nat := 64) : MetaM (Option Expr) := do
   let ((la, lb), s) := (do let x ← parseLin a; let y ← parseLin b; return (x, y) : StateM LinSt (Expr × Expr)).run {}
-  if polyOf la s.atoms.size != polyOf lb s.atoms.size then return none
+  if polyOf la s.atoms.size w != polyOf lb s.atoms.size w then return none
   let vals := s.atoms.filter (·.isApp)
+  let rfl' := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let (_, h) ← absEq (m := MetaM) vals a fun sub _ => do
-    let ρ ← mkListLit wordTy (s.atoms.map sub).toList
-    return (sub b, mkApp4 (mkConst ``Lin.eq) ρ la lb (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)))
+    let ρ ← mkListLit (bvTy w) (s.atoms.map sub).toList
+    return (sub b, mkAppN (mkConst ``Lin.eq) #[mkNatLit w, mkNatLit (2 ^ w), ρ, la, lb, rfl', rfl'])
   return some h
 
 def linNorm (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  let some w ← widthOf? e | return none
+  if w == 0 then return none
   let (l, s) := (parseLin e).run {}
-  let e' := buildLin s.atoms (polyOf l s.atoms.size)
+  let e' := buildLin s.atoms (polyOf l s.atoms.size w) w
   if e' == e then return none
-  let some h ← linEq? e e' | return none
+  let some h ← linEq? e e' w | return none
   return some (e', h)
 
-simproc_decl linAdd ((_ + _ : BitVec 32)) := fun e => do
+simproc_decl linAdd ((_ + _ : BitVec _)) := fun e => do
   let some (e', h) ← linNorm e | return .continue
   return .done { expr := e', proof? := h }
-simproc_decl linSub ((_ - _ : BitVec 32)) := fun e => do
+simproc_decl linSub ((_ - _ : BitVec _)) := fun e => do
   let some (e', h) ← linNorm e | return .continue
   return .done { expr := e', proof? := h }
-simproc_decl linNeg ((-_ : BitVec 32)) := fun e => do
+simproc_decl linNeg ((-_ : BitVec _)) := fun e => do
   let some (e', h) ← linNorm e | return .continue
   return .done { expr := e', proof? := h }
 
@@ -555,19 +562,124 @@ simproc_decl bitLit (BitVec.getLsbD _ _) := fun e => do
 simproc_decl shrApp (_ >>> _) := fun e => do
   let_expr HShiftRight.hShiftRight _ _ _ _ a r := e | return .continue
   let some r := r.nat? | return .continue
-  let_expr BitVec.setWidth w n b := a | 
+  let_expr BitVec.setWidth _ nE b := a |
     let some (k, m, y, x) := appParts? a | return .continue
-    if k + m != 32 || r < m then return .continue
-    let new ← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit k) (mkNatLit 32) y, mkNatLit (r - m)]
-    let h := mkAppN (mkConst ``shr_app') #[mkNatLit k, mkNatLit m, mkNatLit r, y, x, ← leDec (k + m) 32, ← leDec m r]
-    return .visit { expr := new, proof? := some (← mkExpectedTypeHint (← mkEqTrans (← mkExpectedTypeHint (← mkAppM ``shr_self #[a, mkNatLit r]) (← mkEq e (← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit 32) (mkNatLit 32) a, mkNatLit r]))) h) (← mkEq e new)) }
-  let _ := w
-  if n.nat? != some 32 then return .continue
+    let n := k + m
+    if r < m then return .continue
+    let new ← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit k) (mkNatLit n) y, mkNatLit (r - m)]
+    let h := mkAppN (mkConst ``shr_app') #[mkNatLit n, mkNatLit k, mkNatLit m, mkNatLit r, y, x, ← leDec (k + m) n, ← leDec m r]
+    return .visit { expr := new, proof? := some (← mkExpectedTypeHint (← mkEqTrans (← mkExpectedTypeHint (← mkAppM ``shr_self #[a, mkNatLit r]) (← mkEq e (← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit n) (mkNatLit n) a, mkNatLit r]))) h) (← mkEq e new)) }
+  let some n := nE.nat? | return .continue
   let some (k, m, y, x) := appParts? b | return .continue
-  if k + m > 32 || r < m then return .continue
-  let new ← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit k) (mkNatLit 32) y, mkNatLit (r - m)]
-  let h := mkAppN (mkConst ``shr_app') #[mkNatLit k, mkNatLit m, mkNatLit r, y, x, ← leDec (k + m) 32, ← leDec m r]
+  if k + m > n || r < m then return .continue
+  let new ← mkAppM ``HShiftRight.hShiftRight #[mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit k) (mkNatLit n) y, mkNatLit (r - m)]
+  let h := mkAppN (mkConst ``shr_app') #[mkNatLit n, mkNatLit k, mkNatLit m, mkNatLit r, y, x, ← leDec (k + m) n, ← leDec m r]
   return .visit { expr := new, proof? := some (← mkExpectedTypeHint h (← mkEq e new)) }
+
+def bvSet (n w : Nat) (a : Expr) : Expr := mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit w) (mkNatLit n) a
+def bvAppend (n k : Nat) (a b : Expr) : Expr :=
+  mkApp6 (mkConst ``HAppend.hAppend [0, 0, 0]) (bvTy n) (bvTy k) (bvTy (n + k)) (mkApp2 (mkConst ``BitVec.instHAppendHAddNat) (mkNatLit n) (mkNatLit k)) a b
+
+/-- `x.setWidth n <<< a` as width of `x`, `x` and `a`. -/
+def field? (e : Expr) : Option (Nat × Expr × Nat) := do
+  let one (e : Expr) : Option (Nat × Expr) := do
+    let_expr BitVec.setWidth w _ x := e | none
+    return (← w.nat?, x)
+  if let some (w, x) := one e then return (w, x, 0)
+  let_expr HShiftLeft.hShiftLeft _ _ _ _ y a := e | none
+  let (w, x) ← one y
+  return (w, x, ← a.nat?)
+
+/-- `x ||| y` for neighbouring fields as one field, with the proof. -/
+def joinTwo (n : Nat) (a b : Expr) : MetaM (Option (Expr × Expr)) := do
+  let some (m, x, i) := field? a | return none
+  let some (k, y, j) := field? b | return none
+  unless j == i + m && m > 0 && k + j ≤ n do return none
+  let or ← mkAppM ``HOr.hOr #[a, b]
+  let app := bvSet n (k + m) (bvAppend k m y x)
+  if i == 0 then
+    return some (app, mkExpectedPropHint (mkAppN (mkConst ``join0) #[mkNatLit n, mkNatLit m, mkNatLit k, x, y]) (← mkEq or app))
+  let new ← mkAppM ``HShiftLeft.hShiftLeft #[app, mkNatLit i]
+  return some (new, mkExpectedPropHint (mkAppN (mkConst ``join) #[mkNatLit n, mkNatLit m, mkNatLit k, x, y, mkNatLit i]) (← mkEq or new))
+/-- As `joinTwo`, in either order. -/
+def joinAny (n : Nat) (a b : Expr) : MetaM (Option (Expr × Expr)) := do
+  if let some r ← joinTwo n a b then return some r
+  let some (new, h) ← joinTwo n b a | return none
+  return some (new, ← mkEqTrans (← mkAppM ``BitVec.or_comm #[a, b]) h)
+
+theorem or_right {w : Nat} {x y z t : BitVec w} (h : y ||| z = t) : x ||| y ||| z = x ||| t := by rw [BitVec.or_assoc, h]
+theorem or_mid {w : Nat} {x y z t : BitVec w} (h : x ||| z = t) : x ||| y ||| z = t ||| y := by
+  rw [BitVec.or_assoc, BitVec.or_comm y z, ← BitVec.or_assoc, h]
+theorem or_left' {w : Nat} {x y z t : BitVec w} (h : x ||| y = t) : x ||| (y ||| z) = t ||| z := by rw [← BitVec.or_assoc, h]
+theorem or_mid' {w : Nat} {x y z t : BitVec w} (h : x ||| z = t) : x ||| (y ||| z) = t ||| y := by
+  rw [BitVec.or_comm y z, ← BitVec.or_assoc, h]
+
+/-- Neighbouring fields of a word that are put together. -/
+simproc_decl joinOr ((_ ||| _ : BitVec _)) := fun e => do
+  let_expr HOr.hOr _ _ _ _ a b := e | return .continue
+  let some n ← widthOf? e | return .continue
+  let give (new h : Expr) : SimpM Simp.Step := do return .visit { expr := new, proof? := some h }
+  if let some (new, h) ← joinAny n a b then return ← give new h
+  if let (``HOr.hOr, #[_, _, _, _, x, y]) := a.getAppFnArgs then
+    if let some (t, h) ← joinAny n y b then return ← give (← mkAppM ``HOr.hOr #[x, t]) (← mkAppOptM ``or_right #[none, x, none, none, none, h])
+    if let some (t, h) ← joinAny n x b then return ← give (← mkAppM ``HOr.hOr #[t, y]) (← mkAppOptM ``or_mid #[none, none, y, none, none, h])
+  if let (``HOr.hOr, #[_, _, _, _, y, z]) := b.getAppFnArgs then
+    if let some (t, h) ← joinAny n a y then return ← give (← mkAppM ``HOr.hOr #[t, z]) (← mkAppOptM ``or_left' #[none, none, none, z, none, h])
+    if let some (t, h) ← joinAny n a z then return ← give (← mkAppM ``HOr.hOr #[t, y]) (← mkAppOptM ``or_mid' #[none, none, y, none, none, h])
+  return .continue
+
+/-- The same for a sum of two. -/
+simproc_decl joinAdd ((_ + _ : BitVec _)) := fun e => do
+  let_expr HAdd.hAdd _ _ _ _ a b := e | return .continue
+  let some n ← widthOf? e | return .continue
+  let two (a b : Expr) : MetaM (Option (Expr × Expr)) := do
+    let some (m, x, i) := field? a | return none
+    let some (k, y, j) := field? b | return none
+    unless i == 0 && j == m && m > 0 && k + j ≤ n do return none
+    let app := bvSet n (k + m) (bvAppend k m y x)
+    return some (app, mkExpectedPropHint (mkAppN (mkConst ``join_add) #[mkNatLit n, mkNatLit m, mkNatLit k, x, y]) (← mkEq (← mkAppM ``HAdd.hAdd #[a, b]) app))
+  if let some (new, h) ← two a b then return .visit { expr := new, proof? := some h }
+  if let some (new, h) ← two b a then return .visit { expr := new, proof? := some (← mkEqTrans (← mkAppM ``BitVec.add_comm #[a, b]) h) }
+  return .continue
+
+/-- Neighbouring parts of one word, put together again. -/
+simproc_decl joinExt (_ ++ _) := fun e => do
+  let some (k, m, y, x) := appParts? e | return .continue
+  let part (e : Expr) : Option (Nat × Expr × Nat) :=
+    match e.getAppFnArgs with
+    | (``BitVec.extractLsb', #[w, s, _, v]) => do return (← w.nat?, v, ← s.nat?)
+    | (``BitVec.setWidth, #[w, _, v]) => do return (← w.nat?, v, 0)
+    | _ => none
+  let some (w, v, s) := part x | return .continue
+  let some (w', v', s') := part y | return .continue
+  unless w == w' && s' == s + m && k + s' ≤ w && v == v' && y.isAppOf ``BitVec.extractLsb' do return .continue
+  let (new, h) := if x.isAppOf ``BitVec.setWidth then
+      (bvSet (k + m) w v, mkAppN (mkConst ``ext_join0) #[mkNatLit w, mkNatLit m, mkNatLit k, v])
+    else (mkApp4 (mkConst ``BitVec.extractLsb') (mkNatLit w) (mkNatLit s) (mkNatLit (k + m)) v,
+      mkAppN (mkConst ``ext_join) #[mkNatLit w, mkNatLit s, mkNatLit m, mkNatLit k, v])
+  return .visit { expr := new, proof? := some (mkExpectedPropHint h (← mkEq e new)) }
+
+/-- A mask of the low bits, and a mask that keeps everything or nothing of a narrower value. -/
+simproc_decl lowMask ((_ &&& _ : BitVec _)) := fun e => do
+  let_expr HAnd.hAnd _ _ _ _ x b := e | return .continue
+  let some ⟨w, v⟩ ← getBitVecValue? b | return .continue
+  if (← getBitVecValue? x).isSome then return .continue
+  let v := v.toNat
+  if let (``BitVec.setWidth, #[k, _, y]) := x.getAppFnArgs then
+    if let some k := k.nat? then
+      if k < w then
+        let r := v % 2 ^ k
+        if r == 2 ^ k - 1 || r == 0 then
+          let all := mkApp (mkConst ``BitVec.allOnes) (mkNatLit k)
+          let to := if r == 0 then litW k 0 else all
+          let hm ← mkExpectedTypeHint (← mkEqRefl to) (← mkEq (bvSet k w b) to)
+          let (n, new) := if r == 0 then (``mask_none, litW w 0) else (``mask_all, x)
+          return .visit { expr := new, proof? := some (mkExpectedPropHint (mkAppN (mkConst n) #[mkNatLit k, mkNatLit w, y, b, hm, ← leDec k w]) (← mkEq e new)) }
+  if v + 1 == 2 ^ (v + 1).log2 && v + 1 < 2 ^ w && v > 0 then
+    let k := (v + 1).log2
+    let new := bvSet w k (bvSet k w x)
+    return .visit { expr := new, proof? := some (mkExpectedPropHint (mkAppN (mkConst ``and_mask) #[mkNatLit w, mkNatLit k, x, ← leDec k w]) (← mkEq e new)) }
+  return .continue
 
 /-- A literal factor goes first. The kernel unfolds a product by its second factor, which must not be a large number. -/
 simproc_decl litFirst ((_ * _ : BitVec _)) := fun e => do
@@ -593,16 +705,6 @@ simproc_decl msbLit (BitVec.msb _) := fun e => do
   let some ⟨_, v⟩ ← getBitVecValue? x | return .continue
   let r : Bool := v.toNat ≥ 2 ^ (n - 1) && n > 0
   return .done { expr := toExpr r, proof? := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (toExpr r) }
-
-/-- The mask of a bit field with literal bounds. -/
-simproc_decl maskLit (fieldMask _ _) := fun e => do
-  if e.hasFVar || e.hasMVar then return .continue
-  match Kernel.whnf (← getEnv) {} (mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 32) e) with
-  | .ok r =>
-    let some n := r.rawNatLit? <|> r.nat? | return .continue
-    let v := wordLit n
-    return .done { expr := v, proof? := some (← mkExpectedTypeHint (← mkEqRefl v) (← mkEq e v)) }
-  | .error _ => return .continue
 
 theorem and_lits {w : Nat} (x a b c : BitVec w) (h : a &&& b = c) : x &&& a &&& b = x &&& c := by rw [BitVec.and_assoc, h]
 /-- Two masks are one. -/
@@ -670,25 +772,34 @@ simproc_decl maskNat (BitVec.toNat (_ &&& _)) := fun e => do
   return .visit { expr := q, proof? := some (← mkExpectedTypeHint pf (← mkEq e q)) }
 
 /-! Quotient and remainder -/
-@[a64_val] theorem sub_udiv_mul (x y : Word) : x - x / y * y = x % y := by
+section
+variable {w : Nat} (x y : BitVec w)
+@[a64_val] theorem sub_udiv_mul : x - x / y * y = x % y := by
   apply BitVec.eq_of_toNat_eq
   have h := Nat.div_add_mod x.toNat y.toNat
   have hx := x.isLt
   have hm : x.toNat / y.toNat * y.toNat ≤ x.toNat := Nat.div_mul_le_self ..
   rw [Nat.mul_comm] at h
-  simp only [BitVec.toNat_sub, BitVec.toNat_mul, BitVec.toNat_udiv, BitVec.toNat_umod]
-  rw [Nat.mod_eq_of_lt (a := x.toNat / y.toNat * y.toNat) (by omega)]
+  rw [sub_toNat, BitVec.toNat_mul, BitVec.toNat_udiv, BitVec.toNat_umod]
+  rw [Nat.mod_eq_of_lt (a := x.toNat / y.toNat * y.toNat) (by omega), ite_eq_left hm]
   omega
-@[a64_val] theorem sub_sdiv_mul (x y : Word) : x - x.sdiv y * y = x.srem y := by
+@[a64_val] theorem sub_sdiv_mul : x - x.sdiv y * y = x.srem y := by
   apply BitVec.eq_of_toInt_eq
   rw [BitVec.toInt_sub, BitVec.toInt_mul, BitVec.toInt_sdiv, BitVec.toInt_srem]
   simp only [Int.bmod_mul_bmod, Int.sub_bmod_bmod]
   rw [show x.toInt - x.toInt.tdiv y.toInt * y.toInt = x.toInt.tmod y.toInt by have := Int.mul_tdiv_add_tmod x.toInt y.toInt; rw [Int.mul_comm] at this; omega, ← BitVec.toInt_srem]
   exact BitVec.toInt_bmod_cancel ..
-theorem sdiv_fact (x y : Word) (h : 0 < y.toInt) :
+/-- The order that a compiler gives to the factors. -/
+@[a64_val] theorem sub_mul_udiv : x - y * (x / y) = x % y := by rw [BitVec.mul_comm]; exact sub_udiv_mul x y
+@[a64_val] theorem sub_mul_sdiv : x - y * x.sdiv y = x.srem y := by rw [BitVec.mul_comm]; exact sub_sdiv_mul x y
+theorem sdiv_fact (h : 0 < y.toInt) :
     (0 ≤ (x.srem y).toInt ∧ (x.srem y).toInt = x.toInt % y.toInt ∧ (x.sdiv y).toInt = x.toInt / y.toInt) ∨
     ((x.srem y).toInt < 0 ∧ (x.srem y).toInt + y.toInt = x.toInt % y.toInt ∧ (x.sdiv y).toInt = x.toInt / y.toInt + 1) := by
-  have hne : y ≠ -1#32 := by intro e; subst e; simp at h
+  have hne : y ≠ -1#w := by
+    intro e; subst e; rw [BitVec.neg_one_eq_allOnes] at h
+    rcases Nat.eq_zero_or_pos w with h0 | h0
+    · subst h0; simp at h
+    · rw [BitVec.toInt_allOnes] at h; simp [h0] at h
   rw [BitVec.toInt_sdiv_of_ne_or_ne _ _ (.inr hne), BitVec.toInt_srem]
   have h1 := Int.mul_tdiv_add_tmod x.toInt y.toInt
   have h2 := Int.tmod_lt_of_pos x.toInt h
@@ -704,28 +815,43 @@ theorem sdiv_fact (x y : Word) (h : 0 < y.toInt) :
     have e : y.toInt * q + r = (r + y.toInt) + y.toInt * (q - 1) := by rw [Int.mul_sub]; omega
     rw [e, Int.add_mul_emod_self_left, Int.add_mul_ediv_left _ _ (by omega), Int.emod_eq_of_lt (by omega) (by omega), Int.ediv_eq_zero_of_lt (by omega) (by omega)]
     omega
-theorem word_cancel (x y : Word) : x - (x - y) = y := by
-  have hx := x.isLt; have hy := y.isLt
-  apply BitVec.eq_of_toNat_eq; simp only [BitVec.toNat_sub]; omega
+theorem word_cancel : x - (x - y) = y := by
+  rw [BitVec.sub_eq_add_neg, BitVec.neg_sub, ← BitVec.add_assoc, BitVec.add_right_neg, BitVec.zero_add]
 /-- As `sdiv_fact`, with a bound: a remainder that isn't 0 needs a divisor of at least 2. -/
-theorem sdiv_fact' (x y : Word) (h : 0 < y.toInt) :
+theorem sdiv_fact' (h : 0 < y.toInt) :
     (0 ≤ (x.srem y).toInt ∧ (x.srem y).toInt = x.toInt % y.toInt ∧ (x.sdiv y).toInt = x.toInt / y.toInt) ∨
-    ((x.srem y).toInt < 0 ∧ (x.srem y).toInt + y.toInt = x.toInt % y.toInt ∧ (x.sdiv y).toInt = x.toInt / y.toInt + 1 ∧ -1073741824 ≤ x.toInt / y.toInt) := by
+    ((x.srem y).toInt < 0 ∧ (x.srem y).toInt + y.toInt = x.toInt % y.toInt ∧ (x.sdiv y).toInt = x.toInt / y.toInt + 1 ∧ -(2 ^ (w - 2) : Nat) ≤ x.toInt / y.toInt) := by
   rcases sdiv_fact x y h with h1 | ⟨h1, h2, h3⟩
   · exact .inl h1
   · refine .inr ⟨h1, h2, h3, ?_⟩
     have h4 := Int.emod_nonneg x.toInt (show y.toInt ≠ 0 by omega)
-    have hx := BitVec.le_toInt x
-    simp only [Nat.add_one_sub_one, Int.reducePow] at hx
     have h5 := Int.lt_tmod_of_pos x.toInt h
     rw [← BitVec.toInt_srem] at h5
+    have hw : 2 ≤ w := by
+      rcases w with _ | _ | w
+      · simp [BitVec.eq_nil y] at h
+      · have := BitVec.toInt_lt (x := y); simp at this; omega
+      · omega
+    have hx := BitVec.le_toInt x
+    have e : (2 : Int) ^ (w - 1) = 2 * ((2 ^ (w - 2) : Nat) : Int) := by
+      rw [show w - 1 = (w - 2) + 1 by omega, Int.pow_succ, Int.mul_comm]; simp
+    rw [e] at hx
+    generalize ((2 ^ (w - 2) : Nat) : Int) = P at *
     refine (Int.le_ediv_iff_mul_le h).2 ?_
+    have hP : 0 ≤ P ∨ P < 0 := by omega
+    have : -P * y.toInt ≤ -P * 2 := by
+      have hP0 : 0 ≤ P := by
+        rcases hP with h | h
+        · exact h
+        · exfalso; have := BitVec.toInt_lt (x := x); rw [e] at this; omega
+      exact Int.mul_le_mul_of_nonpos_left (by omega) (by omega)
     omega
-theorem sdiv_mul_eq (x y : Word) : (x.sdiv y * y).toNat = (x - x.srem y).toNat := by
+theorem sdiv_mul_eq : (x.sdiv y * y).toNat = (x - x.srem y).toNat := by
   rw [← sub_sdiv_mul, word_cancel]
-theorem udiv_mul_eq (x y : Word) : (x / y * y).toNat = (x - x % y).toNat := by
+theorem udiv_mul_eq : (x / y * y).toNat = (x - x % y).toNat := by
   rw [← sub_udiv_mul, word_cancel]
-@[a64_val] theorem clz5 (x : Word) : x.clz >>> 5 = if x = 0#32 then 1#32 else 0#32 := by
+end
+@[a64_val] theorem clz5 (x : Half) : x.clz >>> 5 = if x = 0#32 then 1#32 else 0#32 := by
   by_cases h : x = 0#32
   · subst h; rw [ite_eq_left rfl]; decide
   · rw [ite_eq_right h]
@@ -734,21 +860,34 @@ theorem udiv_mul_eq (x y : Word) : (x / y * y).toNat = (x - x % y).toNat := by
     rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
     have h2 : x.clz.toNat < 32 := by have := BitVec.lt_def.1 h1; simpa using this
     simp; omega
+@[a64_val] theorem clz6 (x : Word) : x.clz >>> 6 = if x = 0#64 then 1#64 else 0#64 := by
+  by_cases h : x = 0#64
+  · subst h; rw [ite_eq_left rfl]; decide
+  · rw [ite_eq_right h]
+    have h1 := (BitVec.clz_lt_iff_ne_zero (x := x)).2 h
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+    have h2 : x.clz.toNat < 64 := by have := BitVec.lt_def.1 h1; simpa using this
+    simp; omega
 /-- Leading zeros against a power of two. -/
-theorem clz_cases (x : Word) (k : Nat) (hk : k ≤ 32) :
-    (x.toNat < 2 ^ (32 - k) ∧ k ≤ x.clz.toNat) ∨ (2 ^ (32 - k) ≤ x.toNat ∧ x.clz.toNat < k) := by
-  have h1 : x.clz.toNat ≤ 32 := by have := BitVec.clz_le (x := x); simpa [BitVec.le_def] using this
-  by_cases h0 : x = 0#32
+theorem clz_cases {w : Nat} (x : BitVec w) (k : Nat) (hk : k ≤ w) :
+    (x.toNat < 2 ^ (w - k) ∧ k ≤ x.clz.toNat) ∨ (2 ^ (w - k) ≤ x.toNat ∧ x.clz.toNat < k) := by
+  have hw : w % 2 ^ w = w := Nat.mod_eq_of_lt Nat.lt_two_pow_self
+  have h1 : x.clz.toNat ≤ w := by have := BitVec.clz_le (x := x); simpa [BitVec.le_def, hw] using this
+  by_cases h0 : x = 0#w
   · subst h0; left; refine ⟨by simp [Nat.two_pow_pos], ?_⟩
-    have : (BitVec.clz 0#32).toNat = 32 := by decide
+    have : (BitVec.clz 0#w).toNat = w := by simp [BitVec.clz_eq_iff_eq_zero.2, hw]
     omega
-  · have hlt : x.toNat < 2 ^ (32 - x.clz.toNat) := by simpa using BitVec.toNat_lt_two_pow_sub_clz (x := x)
-    have hge : 2 ^ (32 - x.clz.toNat - 1) ≤ x.toNat := by simpa [Nat.sub_right_comm] using BitVec.two_pow_sub_clz_le_toNat_of_ne_zero (x := x) (by omega) h0
+  · have hlt : x.toNat < 2 ^ (w - x.clz.toNat) := by simpa using BitVec.toNat_lt_two_pow_sub_clz (x := x)
+    have hge : 2 ^ (w - x.clz.toNat - 1) ≤ x.toNat := by
+      have : 0 < w := by rcases Nat.eq_zero_or_pos w with h | h; · subst h; exact absurd (BitVec.eq_nil x) h0
+                         · exact h
+      simpa [Nat.sub_right_comm] using BitVec.two_pow_sub_clz_le_toNat_of_ne_zero (x := x) this h0
     by_cases h : k ≤ x.clz.toNat
     · exact .inl ⟨Nat.lt_of_lt_of_le hlt (Nat.pow_le_pow_right (by omega) (by omega)), h⟩
     · exact .inr ⟨Nat.le_trans (Nat.pow_le_pow_right (by omega) (by omega)) hge, by omega⟩
-theorem pair_or (hi lo : Word) : hi.toNat <<< 32 ||| lo.toNat = hi.toNat * 4294967296 + lo.toNat := by
+theorem pair_or (hi lo : Half) : hi.toNat <<< 32 ||| lo.toNat = hi.toNat * 4294967296 + lo.toNat := by
   rw [← Nat.shiftLeft_add_eq_or_of_lt lo.isLt, Nat.shiftLeft_eq]
-@[a64_val] theorem beq_word_false (x y : Word) : ((x == y) = false) = ¬ (x = y) := by simp
-@[a64_val] theorem beq_word_true (x y : Word) : ((x == y) = true) = (x = y) := by simp
+@[a64_val] theorem beq_word_false {w : Nat} (x y : BitVec w) : ((x == y) = false) = ¬ (x = y) := by simp
+@[a64_val] theorem beq_word_true {w : Nat} (x y : BitVec w) : ((x == y) = true) = (x = y) := by simp
 end Arm64.Prove
