@@ -1306,15 +1306,16 @@ def leProof (a b : Expr) : Y Expr := do
     else throwError "access outside the segment: {p}"
   | x?, _ =>
     -- a length that a fact states
+    let same (t : Expr) : Bool := t == b || (t.isAppOfArity ``List.length 2 && b.isAppOfArity ``List.length 2 && t.appArg! == b.appArg!)
     if let some x := x? then
       for d in ← getLCtx do
         if d.isImplementationDetail then continue
-        match d.type.getAppFnArgs with
+        match (← instantiateMVars d.type).cleanupAnnotations.getAppFnArgs with
         | (``Eq, #[_, t, n]) =>
-          if t == b then if let some n' := natLit? n then if x ≤ n' then
+          if same t then if let some n' := natLit? n then if x ≤ n' then
             return ← mkExpectedTypeHint (mkAppN (mkConst ``le_of_len) #[mkNatLit x, b, mkNatLit n', d.toExpr, boolRfl]) p
         | (``LE.le, #[_, _, n, t]) =>
-          if t == b then if let some n' := natLit? n then if x ≤ n' then
+          if same t then if let some n' := natLit? n then if x ≤ n' then
             return ← mkExpectedTypeHint (mkAppN (mkConst ``le_of_low) #[mkNatLit x, b, mkNatLit n', d.toExpr, boolRfl]) p
         | _ => pure ()
     let some h ← omegaProve p | want (.vars (← smallVars a)) m!"bound not proved: {p}"
