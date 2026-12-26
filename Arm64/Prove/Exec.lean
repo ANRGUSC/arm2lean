@@ -1,4 +1,4 @@
-import Arm64.Prove.Values
+import Arm64.Prove.Wire
 import Arm64.Prove.Start
 import Std.Data.HashMap
 import Std.Data.HashSet
@@ -238,6 +238,11 @@ partial def ev (e : Expr) : X Expr := do
     return ← ev r
   if n == ``HMul.hMul || n == ``HAdd.hAdd || n == ``HSub.hSub || n == ``HPow.hPow then
     if args[0]!.isConstOf ``Nat then if let some k := natEval e then return mkNatLit k
+  if n == ``HAppend.hAppend && args.size == 6 then
+    -- widths as literals
+    let wd (t : Expr) : Option Nat := if t.isAppOfArity ``BitVec 1 then natEval t.appArg! else tyWidth? t
+    if let (some k, some m) := (wd args[0]!, wd args[1]!) then
+      return bvAppend k m (← ev args[4]!) (← ev args[5]!)
   if arith.contains n then
     return mkAppN fn (← args.mapM fun a => do if a.isApp then ev a else pure a)
   return e

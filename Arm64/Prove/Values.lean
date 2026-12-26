@@ -122,7 +122,8 @@ theorem align_and {b : Word} {t : Nat} (hb : (b.toNat + t) % 16 = 0) (ht : t % 1
     (k % 8 = 0 → (b + BitVec.ofNat 64 k) &&& 0xFFFFFFFFFFFFFFF8#64 = b + BitVec.ofNat 64 k) ∧
     (k % 16 = 0 → (b + BitVec.ofNat 64 k) &&& 0xFFFFFFFFFFFFFFF0#64 = b + BitVec.ofNat 64 k) ∧
     (b + BitVec.ofNat 64 k).setWidth 3 = BitVec.ofNat 3 k ∧
-    (b + BitVec.ofNat 64 k).setWidth 4 = BitVec.ofNat 4 k := by
+    (b + BitVec.ofNat 64 k).setWidth 4 = BitVec.ofNat 4 k ∧
+    ∀ c, c < 16 → k % 16 &&& c = 0 → (b + BitVec.ofNat 64 k) ||| BitVec.ofNat 64 c = b + BitVec.ofNat 64 (k + c) := by
   have hi (n : Nat) (hn : n < 64) (x : Word) (h : x.toNat % 2 ^ n = 0) : x &&& (BitVec.allOnes 64 <<< n) = x := by
     apply BitVec.eq_of_getLsbD_eq; intro i hi
     simp only [BitVec.getLsbD_and, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_allOnes, hi, decide_true, Bool.true_and]
@@ -135,7 +136,21 @@ theorem align_and {b : Word} {t : Nat} (hb : (b.toNat + t) % 16 = 0) (ht : t % 1
     · simp [h1, show i - n < 64 by omega]
   have hs : (b + BitVec.ofNat 64 k).toNat % 16 = k % 16 := by
     rw [BitVec.toNat_add, BitVec.toNat_ofNat]; omega
-  refine ⟨fun h => hi 3 (by omega) _ (by omega), fun h => hi 4 (by omega) _ (by omega), ?_, ?_⟩ <;>
+  refine ⟨fun h => hi 3 (by omega) _ (by omega), fun h => hi 4 (by omega) _ (by omega), ?_, ?_, ?_⟩
+  rotate_right
+  · intro c hc h
+    rw [BitVec.ofNat_add, ← BitVec.add_assoc]; symm
+    apply BitVec.add_eq_or_of_and_eq_zero
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_and, BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    have h1 : (b + BitVec.ofNat 64 k).toNat &&& c = (b + BitVec.ofNat 64 k).toNat % 16 &&& c := by
+      apply Nat.eq_of_testBit_eq; intro i
+      rw [Nat.testBit_and, Nat.testBit_and, show 16 = 2 ^ 4 from rfl, Nat.testBit_mod_two_pow]
+      by_cases h4 : i < 4
+      · simp [h4]
+      · rw [Nat.testBit_lt_two_pow (x := c) (Nat.lt_of_lt_of_le hc (Nat.pow_le_pow_right (n := 2) (i := 4) (j := i) (by omega) (by omega)))]; simp
+    rw [h1, hs, h]; rfl
+  all_goals
     (apply BitVec.eq_of_toNat_eq; rw [BitVec.toNat_setWidth, BitVec.toNat_ofNat]; omega)
 
 theorem toNat_up' {w n : Nat} (x : BitVec w) (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
@@ -216,7 +231,7 @@ variable (x y : Word)
 @[a64_val] theorem lo_shl (k : Nat) : (x <<< k).setWidth 32 = x.setWidth 32 <<< k := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi
   simp [hi, show i < 64 by omega, show i - k < 32 by omega]
-@[a64_val] theorem lo_shr (k : Nat) : (x >>> k).setWidth 32 = x.extractLsb' k 32 := by
+@[a64_val] theorem lo_shr (k : Nat) (_ : k + 32 ≤ 64) : (x >>> k).setWidth 32 = x.extractLsb' k 32 := by
   apply BitVec.eq_of_getLsbD_eq; intro i hi; simp [hi]
 end
 @[a64_val] theorem lo_sext {w : Nat} (x : BitVec w) : (x.signExtend 64).setWidth 32 = x.signExtend 32 := by
@@ -232,7 +247,7 @@ end
 /-! Conditions on a zero-extended value. -/
 section
 variable {w n : Nat} (x y : BitVec w)
-theorem up_num (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
+@[a64_val] theorem up_num (h : w ≤ n) : (x.setWidth n).toNat = x.toNat := by
   rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le x.isLt (Nat.pow_le_pow_right (by omega) h))]
 @[a64_val] theorem up_eq (h : w ≤ n) : (x.setWidth n = y.setWidth n) = (x = y) := by
   rw [← BitVec.toNat_inj, up_num x h, up_num y h, BitVec.toNat_inj]
@@ -250,6 +265,11 @@ theorem lit_num {k : Nat} (h : w ≤ n) (hk : k < 2 ^ w) : (BitVec.ofNat n k).to
 @[a64_val] theorem lit_le_up (k : Nat) (h : w ≤ n) (hk : k < 2 ^ w) : (BitVec.ofNat n k ≤ x.setWidth n) = (BitVec.ofNat w k ≤ x) := by
   simp only [BitVec.le_def, up_num _ h, lit_num h hk]
 end
+theorem bit_tt {w : Nat} (x : BitVec w) (i : Nat) : (x.getLsbD i = true) = (x.toNat / 2 ^ i % 2 = 1) := by
+  rw [BitVec.getLsbD, Nat.testBit_eq_decide_div_mod_eq]; simp
+theorem bit_ff {w : Nat} (x : BitVec w) (i : Nat) : (x.getLsbD i = false) = (x.toNat / 2 ^ i % 2 = 0) := by
+  rw [BitVec.getLsbD, Nat.testBit_eq_decide_div_mod_eq]; simp
+attribute [a64_val] bit_tt bit_ff
 /-- A tested bit, as a number. -/
 @[a64_val] theorem bit_eq {w : Nat} (x : BitVec w) (i : Nat) (b : Bool) : ((x.getLsbD i == b) = true) = (if b = true then x.toNat / 2 ^ i % 2 = 1 else x.toNat / 2 ^ i % 2 = 0) := by
   rw [BitVec.getLsbD, Nat.testBit_eq_decide_div_mod_eq]
@@ -770,6 +790,30 @@ simproc_decl maskNat (BitVec.toNat (_ &&& _)) := fun e => do
     let some (_, l, _) := (← inferType pf2).eq? | throwError "maskNat"
     return .visit { expr := q, proof? := some (← mkEqTrans (← mkExpectedTypeHint pf (← mkEq e l)) pf2) }
   return .visit { expr := q, proof? := some (← mkExpectedTypeHint pf (← mkEq e q)) }
+
+theorem app_div {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat / 2 ^ m = y.toNat := by
+  rw [toNat_app, Nat.add_comm, Nat.add_mul_div_right _ _ (Nat.two_pow_pos m), Nat.div_eq_of_lt x.isLt, Nat.zero_add]
+theorem app_mod {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat % 2 ^ m = x.toNat := by
+  rw [toNat_app, Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt x.isLt]
+theorem app_shr {k m : Nat} (y : BitVec k) (x : BitVec m) : (y ++ x).toNat >>> m = y.toNat := by
+  rw [Nat.shiftRight_eq_div_pow, app_div]
+/-- The parts of a number that is two words. -/
+def appPart (n : Name) (e a b : Expr) (pow : Bool) : SimpM Simp.Step := do
+  let_expr BitVec.toNat _ v := a | return .continue
+  let some (k, m, y, x) := appParts? v | return .continue
+  let some c := b.nat? | return .continue
+  unless c == (if pow then 2 ^ m else m) do return .continue
+  let new := if n == ``app_mod then mkApp2 (mkConst ``BitVec.toNat) (mkNatLit m) x else mkApp2 (mkConst ``BitVec.toNat) (mkNatLit k) y
+  return .visit { expr := new, proof? := some (← mkExpectedTypeHint (mkApp4 (mkConst n) (mkNatLit k) (mkNatLit m) y x) (← mkEq e new)) }
+simproc_decl appDiv ((_ / _ : Nat)) := fun e => do
+  let_expr HDiv.hDiv _ _ _ _ a b := e | return .continue
+  appPart ``app_div e a b true
+simproc_decl appMod ((_ % _ : Nat)) := fun e => do
+  let_expr HMod.hMod _ _ _ _ a b := e | return .continue
+  appPart ``app_mod e a b true
+simproc_decl appShr ((_ >>> _ : Nat)) := fun e => do
+  let_expr HShiftRight.hShiftRight _ _ _ _ a b := e | return .continue
+  appPart ``app_shr e a b false
 
 /-! Quotient and remainder -/
 section

@@ -82,8 +82,10 @@ unsafe def mkCx (imgE : Expr) : MetaM Cx := do
     if d.userName == `halign then
       sctx := sctx.setSimpTheorems (sctx.simpTheorems.push (← ({} : SimpTheorems).add (.fvar d.fvarId) #[] d.toExpr))
   let mut own : Simp.Simprocs := {}
-  for n in #[``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask] do own ← own.add n true
-  return { image, imgE, sctx, procs := #[procs, own] }
+  for n in #[``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask, ``appDiv, ``appMod, ``appShr] do own ← own.add n true
+  let mut wires : Simp.Simprocs := {}
+  for n in #[``wireOr, ``wireAnd, ``wireApp, ``wireShl, ``wireShr, ``wireRor, ``wireExt, ``wireSet] do wires ← wires.add n true
+  return { image, imgE, sctx, procs := #[procs, own, wires] }
 
 /-- Names of the definitions that a contract is made of. -/
 partial def ownDefs (n : Name) : MetaM (Array Name) := do
@@ -552,13 +554,13 @@ elab "a64_init" : tactic => do
   let mut eqs : Array Ident := #[]
   for (p, i) in (s.take 8).zipIdx do
     let hi := mkIdent (.mkSimple s!"harg{i}")
-    let this ← if s.length == 1 then `(term| $hargs) else if i == n - 1 && s.length ≤ 8 then `(term| $hargs) else `(term| And.left $hargs)
+    let this ← if i == n - 1 then `(term| $hargs) else `(term| And.left $hargs)
     let lem : TSyntax `term := match p with
       | .int 1 _ => mkIdent ``arg1 | .int 2 _ => mkIdent ``arg2 | .int 4 _ => mkIdent ``arg4 | _ => mkIdent ``arg8
     match p with
     | .int 1 _ | .int 2 _ | .int 4 _ => evalTactic (← `(tactic| obtain ⟨$(mkIdent (.mkSimple s!"u{i}")), $hi⟩ := $lem $this))
     | _ => evalTactic (← `(tactic| have $hi := $lem $this))
-    unless i == n - 1 && s.length ≤ 8 do evalTactic (← `(tactic| replace $hargs := And.right $hargs))
+    unless i == n - 1 do evalTactic (← `(tactic| replace $hargs := And.right $hargs))
     eqs := eqs.push hi
   evalTactic (← `(tactic| rw [regs_eta $r]))
   evalTactic (← `(tactic| simp only [$[$eqs:ident],*, $hsp:ident, $hlr:ident]))
@@ -687,7 +689,7 @@ elab "a64_post" : tactic => do
       evalTactic (← `(tactic| (first | exact True.intro | (simp only [roOk, List.drop_succ_cons, List.drop_zero, List.length_nil, List.length_cons, forall_const, reduceCtorEq, false_implies, Mm.get, implies_true, and_true, Nat.zero_add, Bool.true_eq_false]))))
     left := left ++ (← getUnsolvedGoals)
   setGoals left
-  evalTactic (← `(tactic| any_goals simp [-BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+  evalTactic (← `(tactic| any_goals simp [-BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
 
 /-- Four bytes that are the digits of a sum, as one word. -/
 theorem le4_more (b0 b1 b2 b3 : Byte) (r : Nat) : b0.toNat + 256 * (b1.toNat + 256 * (b2.toNat + 256 * (b3.toNat + 256 * r))) =
@@ -909,14 +911,14 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
           let g ← if a.isAppOf ``mout then pure g else g.applySymm
           return ← solveMout g depth
         else if depth < 9 then
-          let gs ← script g (← `(tactic| simp -failIfUnchanged [List.range, List.range.loop, bytes, splice, slice, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp]))
+          let gs ← script g (← `(tactic| simp -failIfUnchanged [List.range, List.range.loop, bytes, splice, slice, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
           for g in gs do solveValue g (depth + 1)
           return
     | _ => pure ()
     let ty ← instantiateMVars (← g.getType)
     if depth < 4 && (ty.find? fun t => t.isAppOfArity ``List.take 3 || t.isAppOf ``bytes || t.isAppOf ``List.reverse).isSome then
       let g' ← rwTake g
-      let gs ← script g' (← `(tactic| simp -failIfUnchanged [bytes, le, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp]))
+      let gs ← script g' (← `(tactic| simp -failIfUnchanged [bytes, le, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
       if let [g1] := gs then
         if (← instantiateMVars (← g1.getType)) == ty then
           -- the number of bytes is not a literal yet
@@ -925,6 +927,9 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
             return
       for g in gs do solveValue g (depth + 1)
       return
+    if let some (_, a, b) := ty.eq? then
+      if (← widthOf? a).isSome then
+        if let some h ← wireEq? a b then g.assign h; return
     if ← truth g then return
     if ← wordStep g then return
     let p ← (match ty.eq? with
