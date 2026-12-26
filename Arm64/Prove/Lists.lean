@@ -84,6 +84,31 @@ theorem getD_map_range (n j : Nat) (f : Nat → Byte) : ((List.range n).map f).g
   simp only [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range]
   by_cases h : j < n <;> simp [h]
 
+/-- A string that ends at its first 0: what one byte says about the length. -/
+theorem str_end {l : List Byte} {k : Nat} (hs : l.idxOf 0#8 + 1 = l.length) (h : l.getD k 0#8 = 0#8) : l.length ≤ k + 1 := by
+  rcases Nat.lt_or_ge k l.length with hk | hk
+  · rcases Nat.lt_or_ge k (l.idxOf 0#8) with h1 | h1
+    · have h2 := List.not_of_lt_findIdx (p := (· == 0#8)) (xs := l) (i := k) h1
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some] at h
+      simp [h] at h2
+    · omega
+  · omega
+theorem str_more {l : List Byte} {k : Nat} (hs : l.idxOf 0#8 + 1 = l.length) (h : ¬ l.getD k 0#8 = 0#8) : k + 2 ≤ l.length := by
+  have hk : k < l.length := by
+    rcases Nat.lt_or_ge k l.length with h1 | h1
+    · exact h1
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none h1] at h; exact absurd rfl h
+  rcases Nat.lt_or_ge (k + 1) l.length with h1 | h1
+  · omega
+  · have h2 : l.idxOf 0#8 = k := by omega
+    have h3 := List.findIdx_getElem (p := (· == 0#8)) (xs := l) (w := by change l.idxOf 0#8 < _; omega)
+    have h4 : l[k] = 0#8 := by
+      have : l[List.findIdx (· == 0#8) l]'(by change l.idxOf 0#8 < _; omega) = 0#8 := by simpa using h3
+      have e : List.findIdx (· == 0#8) l = k := h2
+      simpa [e] using this
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some] at h
+    exact absurd h4 h
+
 /-- Contents of a region of a size that is not known. -/
 def mout (n : Nat) (m : Mm) : List Byte := (List.range n).map m.get
 @[a64_post] theorem mout_base (B : List Byte) : mout B.length (.base fun j => B.getD j 0) = B := map_getD_range B

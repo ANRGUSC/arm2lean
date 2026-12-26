@@ -210,13 +210,55 @@ def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
   for d in ← getLCtx do
     if d.isImplementationDetail || !(← isProp d.type) then continue
     let t ← instantiateMVars d.type
-    unless (t.find? isLit).isSome do continue
+    -- an equation of literals, which may settle a condition around it
+    let settled := (t.find? fun e => e.isAppOfArity ``Eq 3 && (wordLit? e.appArg!).isSome && (wordLit? e.appFn!.appArg!).isSome).isSome
+    unless settled || (t.find? isLit).isSome do continue
+    let cx ← read
+    let (c, procs) := if settled then (cx.sctx, cx.procs) else (c, procs)
     let some (_, g') ← g.withContext (do return (← applySimpResultToLocalDecl g d.fvarId (← simp t c procs).1 false)) | return none
     g := g'
   return some g
 
+/-- What the new fact `l.getD k 0 = 0`, or its negation, says about the length of a string `l`. -/
+def stringFact (g : MVarId) (P : Expr) (h : Expr) : MetaM MVarId := g.withContext do
+  let (neg, e) := match P.not? with | some q => (true, q) | none => (false, P)
+  let some (_, a, b) := e.eq? | return g
+  unless a.isAppOfArity ``List.getD 4 && wordLit? b == some 0 do return g
+  let l := a.getArg! 1
+  let some k := natLit? (a.getArg! 2) | return g
+  let len ← mkAppM ``List.length #[l]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, x, y) := (← instantiateMVars d.type).eq? | continue
+    let (hs, x) ← if x.isAppOf ``HAdd.hAdd then pure (d.toExpr, x) else pure (← mkEqSymm d.toExpr, y)
+    let_expr HAdd.hAdd _ _ _ _ i _ := x | continue
+    unless i.isAppOf ``List.idxOf && i.appArg! == l do continue
+    let some (h', t) ← observing? (do
+      if neg then return (← mkAppM ``str_more #[hs, h], leE (mkNatLit (k + 2)) len)
+      let h1 ← mkAppM ``str_end #[hs, h]
+      -- the bound from the byte before this one
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let_expr LE.le _ _ n t := (← instantiateMVars d.type) | continue
+        if t == len && (natLit? n).getD 0 ≥ k + 1 then
+          return (← mkAppM ``Nat.le_antisymm #[h1, ← mkAppM ``Nat.le_trans #[mkExpectedPropHint (mkApp3 (mkConst ``Nat.le_of_ble_eq_true) (mkNatLit (k + 1)) n boolRfl) (leE (mkNatLit (k + 1)) n), d.toExpr]], ← mkEq len (mkNatLit (k + 1)))
+      return (h1, leE len (mkNatLit (k + 1)))) | return g
+    -- weaker bounds go
+    let mut g := g
+    if neg then
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let_expr LE.le _ _ n t := (← instantiateMVars d.type) | continue
+        if t == len && (natLit? n).isSome then g ← try g.clear d.fvarId catch _ => pure g
+    return (← (← g.assert `hlen t h').intro1P).2
+  return g
+
 /-- Use a new fact: substitute a variable, or rewrite the state with it. `none` if it settles the goal. -/
-partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := g.withContext do
+partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := do
+  let g ← stringFact g (← g.withContext do instantiateMVars (← h.getType)) (mkFVar h)
+  absorb' g h
+where
+ absorb' (g : MVarId) (h : FVarId) : X (Option MVarId) := g.withContext do
   let P ← instantiateMVars (← h.getType)
   if let some p := (P.not?).bind (·.not?) then
     if let some h' ← observing? (m := MetaM) (mkAppM ``not_not_mp #[mkFVar h]) then
@@ -264,8 +306,7 @@ partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := g.withContex
   let some (q, h) := eq? | return some g
   let (h, g) ← (← g.assert `h q h).intro1P
   absorb g h
-where
-  renorm (g : MVarId) (h? : Option FVarId) : X (Option MVarId) := g.withContext do
+ renorm (g : MVarId) (h? : Option FVarId) : X (Option MVarId) := g.withContext do
     let some w := wp? (← instantiateMVars (← g.getType)).consumeMData | return some g
     let c ← read
     let mut ctx := c.sctx
@@ -458,6 +499,8 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
   if h.hasMVar || h.hasSorry then throwError "open goals"
+  -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
+  let (ty, h) := ShareCommon.shareCommon' (ty, h)
   let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
@@ -1149,7 +1192,7 @@ where
     | _ => return i
 
 /-- Lengths of lists that contracts build. -/
-macro "a64_lengths" : tactic => `(tactic| try simp only [mout_length, splice_len, slice, flat_len, bytes_length, List.length_take, List.length_drop, List.length_map, List.length_range, List.length_reverse, List.length_append, List.length_cons, List.length_nil, List.length_replicate, List.length_zipWith, List.length_zip, List.length_mapIdx, List.length_zipIdx, List.length_set, List.length_modify, List.length_ofFn])
+macro "a64_lengths" : tactic => `(tactic| try simp only [mout_length, splice_len, slice, flat_len, bytes_length, List.length_take, List.length_drop, List.length_map, List.length_range, List.length_reverse, List.length_append, List.length_cons, List.length_nil, List.length_replicate, List.length_zipWith, List.length_zip, List.length_mapIdx, List.length_zipIdx, List.length_set, List.length_modify, List.length_ofFn, List.length_dropLast])
 
 theorem all_none' (F : Nat → Prop) (a : Nat) : ∀ j, a ≤ j ∧ j < a → F j := fun _ h => by omega
 theorem all_next (F : Nat → Prop) (a b : Nat) (h : ∀ j, a ≤ j ∧ j < b → F j) (hb : F b) : ∀ j, a ≤ j ∧ j < b + 1 → F j := fun j hj => by
