@@ -1,5 +1,5 @@
 """The cohort importer on small images built here, and the separate byte checker.
-Needs clang, ld.lld, capstone and pyelftools; the frozen cohort itself is not needed."""
+Needs clang, ld.lld and pyelftools; the frozen cohort itself is not needed."""
 import os
 import pathlib
 import shutil
@@ -14,7 +14,6 @@ sys.path.insert(0, str(ROOT / 'tools/cohort'))
 CLANG = os.environ.get('CLANG', '/usr/bin/clang')
 LLD = os.environ.get('LLD', '/usr/bin/ld.lld')
 try:
-    import capstone  # noqa: F401
     import elftools  # noqa: F401
     READY = bool(shutil.which(CLANG) and shutil.which(LLD))
 except ImportError:
@@ -37,11 +36,14 @@ u32 jumps(u32 k, u32 x) {
     case 13: return x / 7; case 14: return x % 11; default: return 0; } }
 u32 lost(u32 x) { return x ? absent(x) : 0; }
 void wild(void) { __asm__ volatile("adr x8, wild\nadd x8, x8, x0\nbr x8"); }
+u32 tail(u32 x) { return table[x & 1](x); }
+u32 goes(u32 k) { static const void *const at[3] = {&&a, &&b, &&c}; goto *at[k % 3]; a: return seen; b: return k * 3; c: return 5; }
+void spills(void) { __asm__ volatile("adr x8, 1f\nstr x8, [sp, #-16]!\nldr x9, [sp], #16\nbr x9\n1: nop"); }
 u32 paged(u32 k, u32 x) { u32 s = 0; for (u32 i = 0; i < k; i++) { s += seen; if (s & 1) s += squares[x & 3]; } return s; }
 '''
 
 
-@unittest.skipUnless(READY, 'needs clang, ld.lld, capstone and pyelftools')
+@unittest.skipUnless(READY, 'needs clang, ld.lld and pyelftools')
 class ImporterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -78,6 +80,8 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(s['indirect_targets'], ['inc', 'dec'])
         self.assertEqual(s['functions'], 3)
         self.assertEqual([r['size'] for r in s['ranges'] if r['writable']], [4])
+        im, s, _ = self.image('tail')  # the same through a tail call
+        self.assertEqual(s['indirect_targets'], ['inc', 'dec'])
         im, s, _ = self.image('jumps')
         self.assertEqual(s['jump_tables'], 1)
         self.assertEqual(len(next(iter(im.tables.values()))), 15)
@@ -88,7 +92,8 @@ class ImporterTests(unittest.TestCase):
 
     def test_refusals(self):
         self.assertEqual(self.refused('lost'), 'missing symbol')
-        self.assertEqual(self.refused('wild'), 'unresolved indirect jump')
+        for entry in ('wild', 'goes', 'spills'):
+            self.assertEqual(self.refused(entry), 'unresolved indirect jump', entry)
         self.assertEqual(self.refused('host'), 'unsupported instruction')
 
     def test_wrong_function(self):
