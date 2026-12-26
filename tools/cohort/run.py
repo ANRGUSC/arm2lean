@@ -68,7 +68,7 @@ def one(fid):
         elf = work() / fid / 'image.elf'
         if not elf.exists():
             raise Failed('build')
-        im = Image(elf).explore()
+        im = Image(elf, f'cc2lean_{fid}').explore()
         s = im.summary()
         c = contract(fid)
         mod = f'Cohort.A64.{fid}'

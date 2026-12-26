@@ -74,7 +74,8 @@ class State:
 
 
 class Image:
-    def __init__(self, path):
+    def __init__(self, path, symbol=None):
+        """With `symbol`, the entry must be that function."""
         self.path, self.forms = pathlib.Path(path), Forms()
         self.raw = self.path.read_bytes()
         e = ELFFile(io.BytesIO(self.raw))
@@ -108,6 +109,8 @@ class Image:
         self.code = [(s['sh_addr'], s['sh_addr'] + s['sh_size']) for s in e.iter_sections() if s['sh_flags'] & 4 and s['sh_size']]
         if self.entry not in self.funcs:
             raise Refused('format', 'the entry is not a function')
+        if symbol and symbol not in self.names[self.entry]:
+            raise Refused('missing function', f'the entry is not {symbol}')
 
     def name(self, a):
         return self.names.get(a, [hex(a)])[0]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the cohort functions as static linked A64 images: build.py [ID ...]
 Compiler flags are those of the frozen kit (kit/check.py). Writes ELFs to the work folder and the manifest (bench/manifest.json for the development side)."""
-import json, os, pathlib, re, subprocess as sp, sys, traceback
+import json, os, pathlib, re, struct, subprocess as sp, sys, traceback
 from common import *
 
 CLANG = os.environ.get('CLANG', '/usr/bin/clang')
@@ -34,6 +34,7 @@ def cflags(f, c, d):
 
 
 CFLAGS = ['-Os', '-fno-builtin', '--target=aarch64-unknown-none-elf', '-mgeneral-regs-only']
+RFLAGS = ['--edition=2021', '--crate-type=staticlib', '-Cpanic=abort', '-Copt-level=s', '--target', RUST_TARGET, '-Awarnings']
 
 
 def build(f):
@@ -44,10 +45,9 @@ def build(f):
     elf.unlink(missing_ok=True)
     if (d / 'shim.rs').exists():
         shim = d / 'shim.rs'
-        rflags = ['--edition=2021', '--crate-type=staticlib', '-Cpanic=abort', '-Copt-level=s', '--target', RUST_TARGET, '-Awarnings']
-        run(['rustc', *rflags, f'--remap-path-prefix={d}=/contract', shim, '-o', out / 'shim.a'])
+        run(['rustc', *RFLAGS, f'--remap-path-prefix={d}=/contract', shim, '-o', out / 'shim.a'])
         inputs = [out / 'shim.a']
-        shown = rflags
+        shown = RFLAGS
     else:
         shim, base = d / 'shim.c', cflags(f, c, d)
         cc = [CLANG, *CFLAGS, *base]
@@ -63,13 +63,16 @@ def build(f):
         raise Failed('ld.lld fails', r.stderr)
     if absent:  # operating system calls of functions that the entry may never reach
         run([*link, *[f'--defsym={x}={ABSENT:#x}' for x in absent]])
+    entry = struct.unpack_from('<Q', elf.read_bytes(), 24)[0]
+    if f'{entry:016x} T {sym}' not in run(['llvm-nm', elf]).split('\n'):
+        raise Failed('the function is not in the image')  # the linker would take another entry
     return {'lang': f['lang'], 'project': f['project'], 'source_sha256': f['source_sha256'], 'shim_sha256': sha(shim),
             'contract_sha256': sha(d / 'Contract.lean'), 'samples_sha256': sha(cohort() / 'samples' / f'{fid}.bin'),
             'flags': shown, 'elf_sha256': sha(elf), 'elf_bytes': elf.stat().st_size, 'absent_symbols': absent}
 
 
 def public(man):
-    """The manifest of a side that is not public: ids, hashes, sizes and general causes, without names of projects, symbols or macros."""
+    """The manifest as published: ids, hashes, sizes and general causes, without names of projects, symbols or macros."""
     row = lambda r: {**{k: v for k, v in r.items() if k not in ('project', 'flags', 'absent_symbols')},
                      **({'absent_symbols': len(r['absent_symbols'])} if 'absent_symbols' in r else {})}
     return {**{k: v for k, v in man.items() if k != 'projects'}, 'images': {f: row(r) for f, r in man['images'].items()}}
@@ -80,7 +83,7 @@ def main():
     man = {'cohort': listing()['cohort'], 'side': side(),
            'tools': {'clang': run([CLANG, '--version']).split('\n')[0], 'lld': run([LLD, '--version']).strip(),
                      'rustc': run(['rustc', '-V']).strip()},
-           'support_sha256': sha(cohort() / 'kit/support/support.c'), 'layout_sha256': sha(BENCH / 'image.ld'),
+           'flags': {'c': CFLAGS, 'rust': RFLAGS}, 'support_sha256': sha(cohort() / 'kit/support/support.c'), 'layout_sha256': sha(BENCH / 'image.ld'),
            'runtime_sha256': sha(runtime()),
            'projects': {n: {'url': p['url'], 'commit': p['commit']} for n, p in listing()['projects'].items()},
            'images': {}}
@@ -102,10 +105,8 @@ def main():
             print(fid, 'FAILED:', why, f'(messages in {log})')
     print(sum('elf_sha256' in x for x in man['images'].values()), 'of', len(man['images']), 'built')
     if not ids or not manifest().exists():
-        if side() != 'dev':  # the full one stays private
-            (work() / f'manifest-{side()}-full.json').write_text(json.dumps(man, indent=1, sort_keys=True) + '\n')
-            man = public(man)
-        manifest().write_text(json.dumps(man, indent=1, sort_keys=True) + '\n')
+        (work() / f'manifest-{side()}-full.json').write_text(json.dumps(man, indent=1, sort_keys=True) + '\n')  # stays private
+        manifest().write_text(json.dumps(public(man), indent=1, sort_keys=True) + '\n')
     sys.exit(bool(bad))
 
 
