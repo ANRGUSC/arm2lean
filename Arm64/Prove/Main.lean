@@ -659,7 +659,9 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
       g.assign (← mkAuxTheorem ty h (zetaDelta := true))
       return true
     return false
-  let h? ← truthProve ty hyps narrow
+  -- most often the facts don't matter
+  let h0? ← if hyps.size > 6 then truthProve ty #[] narrow else pure none
+  let h? ← if h0?.isSome then pure h0? else truthProve ty hyps narrow
   let h? ← if h?.isSome then pure h? else do
     -- a few bits too many
     let xs ← smallVars ty
