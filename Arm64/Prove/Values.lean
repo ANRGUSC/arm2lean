@@ -1110,6 +1110,27 @@ theorem bit_or_bit : ((if p then 1#w else 0#w) ||| (if q then 1#w else 0#w)) = i
   rw [← bit_or_bit]; by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
 end
 
+theorem step_then {w : Nat} {c : Prop} [Decidable c] {t e k : BitVec w} (h : t = e + k) : (if c then t else e) = e + (if c then k else 0#w) := by
+  subst h; by_cases hc : c <;> simp [hc]
+theorem step_else {w : Nat} {c : Prop} [Decidable c] {t e k : BitVec w} (h : e = t + k) : (if c then t else e) = t + (if c then 0#w else k) := by
+  subst h; by_cases hc : c <;> simp [hc]
+/-- `if c then x + 1 else x` as a sum: a counter that a condition moves. -/
+simproc_decl iteStep (ite _ _ _) := fun e => do
+  let_expr ite ty c inst t f := e | return .continue
+  let some w := tyWidth? ty | return .continue
+  if (wordLit? t).isSome || (wordLit? f).isSome || w < 16 then return .continue
+  let ((l1, l2), s) := (do let x ← parseLin t; let y ← parseLin f; return (x, y) : StateM LinSt (Expr × Expr)).run {}
+  let p := polyOf l1 s.atoms.size w; let q := polyOf l2 s.atoms.size w
+  let m := 2 ^ w
+  if p[0]! == q[0]! || p.extract 1 p.size != q.extract 1 q.size then return .continue
+  let k := (p[0]! + m - q[0]!) % m
+  let (n, a, b, k) := if k < m - k then (``step_then, f, t, k) else (``step_else, t, f, m - k)
+  let kE := litW w k
+  let some h ← linEq? b (bAdd w a kE) w | return .continue
+  let r ← mkAppOptM n #[none, some c, some inst, some t, some f, some kE, some h]
+  let some (_, _, new) := (← inferType r).eq? | return .continue
+  return .visit { expr := new, proof? := mkExpectedPropHint r (← mkEq e new) }
+
 /-- The sign as a mask. -/
 theorem sign_mask {n : Nat} (x : BitVec (n + 1)) : x.sshiftRight n = if x.toInt < 0 then BitVec.allOnes (n + 1) else 0#(n + 1) := by
   have hm : (x.toInt < 0) = (x.msb = true) := by rw [BitVec.msb_eq_toInt]; simp

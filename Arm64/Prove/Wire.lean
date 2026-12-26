@@ -419,6 +419,13 @@ def wireNorm (e : Expr) : MetaM (Option (Expr × Expr)) := do
         else if s == 0 && ws[i]! == w && z + l == w then shl atoms[i]! z
         else shl (if l == w then one fs[0]! else bvSet w l (one fs[0]!)) z
       | _ =>
+        -- a rotated word stays one: its two halves would say less to arithmetic
+        let ror : Option Expr := match fs with
+          | #[(some (i, s), l), (some (i', 0), l')] =>
+            if i == i' && w ≥ 32 && z == 0 && ws[i]! == w && s == l' && l + l' == w then
+              some (mkApp3 (mkConst ``BitVec.rotateRight) (mkNatLit w) atoms[i]! (mkNatLit s)) else none
+          | _ => none
+        if let some r := ror then pure r else
         let mut cur := one fs.back!; let mut l := fs.back!.2
         for f in fs.pop.reverse do
           cur := bvAppend l f.2 cur (one f); l := l + f.2

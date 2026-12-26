@@ -1,0 +1,12 @@
+import CC2Lean
+open CC2Lean
+namespace count_byte
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [n, c], [p] => n.toNat ≤ 8 && p.length = n.toNat
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [n, c], [p] => o.ret.toNat == p.countP (·.toNat == c.toNat)
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2,5],[[5,6]]⟩, by decide⟩
+end count_byte

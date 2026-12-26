@@ -82,7 +82,7 @@ unsafe def mkCx (imgE : Expr) : MetaM Cx := do
     if d.userName == `halign then
       sctx := sctx.setSimpTheorems (sctx.simpTheorems.push (← ({} : SimpTheorems).add (.fvar d.fvarId) #[] d.toExpr))
   let mut own : Simp.Simprocs := {}
-  for n in #[``eqLin, ``magicShr, ``magicExt, ``quotWidth, ``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask, ``appDiv, ``appMod, ``appShr] do own ← own.add n true
+  for n in #[``eqLin, ``iteStep, ``magicShr, ``magicExt, ``quotWidth, ``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask, ``appDiv, ``appMod, ``appShr] do own ← own.add n true
   let mut wires : Simp.Simprocs := {}
   for n in #[``wireOr, ``wireAnd, ``wireApp, ``wireShl, ``wireShr, ``wireRor, ``wireExt, ``wireSet] do wires ← wires.add n true
   return { image, imgE, sctx, procs := #[procs, own, wires] }
@@ -163,7 +163,7 @@ elab "a64_pre" : tactic => do
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
   let ids := (#[c] ++ defs).map fun n => mkIdent n
-  evalTactic (← `(tactic| (try simp [-BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
+  evalTactic (← `(tactic| (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
   -- a pattern on the bytes of a region
   for _ in [0:4] do
     if (← getGoals).isEmpty then break
@@ -176,7 +176,7 @@ elab "a64_pre" : tactic => do
     evalTactic (← `(tactic| split at $hpre:ident <;> try contradiction))
     evalTactic (← `(tactic| all_goals (try simp only [List.cons.injEq, and_true, List.getD_cons_zero, List.getD_cons_succ] at *)))
     evalTactic (← `(tactic| all_goals a64_facts))
-    evalTactic (← `(tactic| all_goals (try simp [-BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
+    evalTactic (← `(tactic| all_goals (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
   if !(← getGoals).isEmpty then
     evalTactic (← `(tactic| a64_facts))
     if !(← getGoals).isEmpty then
@@ -195,7 +195,7 @@ elab "a64_pre" : tactic => do
         let some g ← (← getGoals).head?.mapM pure | return
         unless (← g.getDecl).lctx.contains x do continue
         let hS ← g.withContext <| Lean.Elab.Term.exprToSyntax (mkFVar x)
-        evalTactic (← `(tactic| try simp [-BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $(⟨hS⟩):term))
+        evalTactic (← `(tactic| try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $(⟨hS⟩):term))
       if !(← getGoals).isEmpty then evalTactic (← `(tactic| a64_facts))
 
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
@@ -343,9 +343,14 @@ def splitFor (g : MVarId) (wt : Want) : X (Option (Array MVarId)) := g.withConte
         | some k => if k ≤ 7 then [(2 ^ k, false)] else none.toList
         | none => []
       -- most often the word is not small at all
-      if cands.isEmpty && (← whnfR (← inferType x)).getAppArgs[0]?.bind natLit? != some 16 then
-        let (h?, _) ← (omegaProve (← mkAppM ``LT.lt #[← mkAppM ``BitVec.toNat #[x], mkNatLit 72])).run #[]
-        if h?.isNone then continue
+      if cands.isEmpty then
+        let num ← mkAppM ``BitVec.toNat #[x]
+        let wn := ((← whnfR (← inferType x)).getAppArgs[0]?.bind fun w => w.nat? <|> natLit? w).getD 0
+        let (h?, _) ← (omegaProve (← mkAppM ``LT.lt #[num, mkNatLit 72])).run #[]
+        if h?.isNone then
+          if wn < 16 then continue
+          let (h?, _) ← (omegaProve (← mkAppM ``LE.le #[mkNatLit (2 ^ wn - 16), num])).run #[]
+          if h?.isNone then continue
       for (n, top) in if !cands.isEmpty then cands else [(2, false), (4, false), (8, false), (16, false), (16, true), (24, false), (40, false), (72, false)] do
         let nat ← mkAppM ``BitVec.toNat #[x]
         let some w := (← whnfR (← inferType x)).getAppArgs[0]? | continue
@@ -680,6 +685,54 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
   g.assign h
   return true
 
+attribute [a64_post] List.countP_cons List.countP_nil List.count_cons List.count_nil List.filter_cons List.filter_nil List.all_cons List.any_cons
+
+theorem list_lit {l : List Byte} {n : Nat} (h : l.length = n) : l = (List.range n).map fun i => l.getD i 0 := by
+  subst h
+  apply List.ext_getElem
+  · simp
+  · intro i h1 h2; simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1]
+
+/-- Regions of known, small size that the goal reads as a whole: written element by element. `none` if there is none. -/
+def explicitLists (g : MVarId) : MetaM (Option MVarId) := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  if (ty.find? (·.isAppOf ``mout)).isSome then return none
+  let mut cur := g
+  let mut done := false
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, a, b) := (← instantiateMVars d.type).eq? | continue
+    let some n := natLit? b | continue
+    unless a.isAppOfArity ``List.length 2 && a.appArg!.isFVar && n ≤ 64 do continue
+    let l := a.appArg!
+    let ty ← instantiateMVars (← cur.getType)
+    let β := mkApp (mkConst ``BitVec) (mkNatLit 8)
+    let F ← withLocalDeclD `x (← inferType l) fun x => do
+      -- not where one element or the length is read
+      let rec go (e : Expr) : Expr :=
+        if e.isAppOfArity ``List.getD 4 && e.getArg! 1 == l || e.isAppOfArity ``List.length 2 && e.appArg! == l then e
+        else if e == l then x else
+        match e with
+        | .app f a => .app (go f) (go a)
+        | .lam n t b i => .lam n (go t) (go b) i
+        | .forallE n t b i => .forallE n (go t) (go b) i
+        | .mdata _ b => go b
+        | .proj n i b => .proj n i (go b)
+        | .letE n t v b nd => .letE n (go t) (go v) (go b) nd
+        | e => e
+      let e := go ty
+      if e.containsFVar x.fvarId! then return some (← mkLambdaFVars #[x] e) else return none
+    let some F := F | continue
+    let els := (List.range n).map fun i => mkApp4 (mkConst ``List.getD [0]) β l (mkNatLit i) (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 8) (mkNatLit 0))
+    let L ← mkListLit β els
+    let h ← mkExpectedTypeHint (← mkAppM ``list_lit #[← mkExpectedTypeHint d.toExpr (← mkEq a (mkNatLit n))]) (← mkEq l L)
+    let new := (mkApp F L).headBeta
+    let m ← mkFreshExprSyntheticOpaqueMVar new
+    cur.assign (← mkAppM ``Eq.mpr #[mkExpectedPropHint (← mkCongrArg F h) (← mkEq ty new), m])
+    cur := m.mvarId!
+    done := true
+  return if done then some cur else none
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -758,10 +811,16 @@ elab "a64_post" : tactic => do
     let ws ← g.withContext <| vs.mapM fun v => do return (tyWidth? (← whnfR (← v.getType))).getD 1000
     let n := ws.foldl (· + ·) 0
     if n > 0 && n ≤ 24 then if ← byTruth g then continue
-    try evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+    let simpPost : TacticM Unit := evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+    try simpPost
     catch ex =>
       a64Log fun _ => return s!"post: {← ex.toMessageData.toString}"
       throw ex
+    -- a region that the contract reads as a whole
+    if let [g] ← getGoals then
+      if let some g ← explicitLists g then
+        setGoals [g]
+        try simpPost catch _ => pure ()
     rest := rest ++ (← getGoals)
   setGoals rest
 
@@ -1021,14 +1080,14 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
           let g ← if a.isAppOf ``mout then pure g else g.applySymm
           return ← solveMout g depth
         else if depth < 9 then
-          let gs ← script g (← `(tactic| simp -failIfUnchanged [List.range, List.range.loop, bytes, splice, slice, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
+          let gs ← script g (← `(tactic| simp -failIfUnchanged [List.range, List.range.loop, bytes, splice, slice, -List.getD_eq_getElem?_getD, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
           for g in gs do solveValue g (depth + 1)
           return
     | _ => pure ()
     let ty ← instantiateMVars (← g.getType)
     if depth < 4 && (ty.find? fun t => t.isAppOfArity ``List.take 3 || t.isAppOf ``bytes || t.isAppOf ``List.reverse).isSome then
       let g' ← rwTake g
-      let gs ← script g' (← `(tactic| simp -failIfUnchanged [bytes, le, -List.getD_eq_getElem?_getD, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
+      let gs ← script g' (← `(tactic| simp -failIfUnchanged [bytes, le, -List.getD_eq_getElem?_getD, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, a64_val, extApp, setApp, shrApp, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet]))
       if let [g1] := gs then
         if (← instantiateMVars (← g1.getType)) == ty then
           -- the number of bytes is not a literal yet
@@ -1055,6 +1114,14 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
     if !ty.hasFVar then
       if let some h ← observing? (m := MetaM) (decideChecked ty) then g.assign h; return
     a64Log fun _ => return s!"open: {← ppGoal g}"
+    if ty.isAppOfArity ``Or 2 then
+      let (s1, s2) ← g.byCases ty.appFn!.appArg! `h
+      s1.mvarId.assign (mkApp3 (mkConst ``Or.inl) ty.appFn!.appArg! ty.appArg! (mkFVar s1.fvarId))
+      s2.mvarId.withContext do
+        let m ← mkFreshExprSyntheticOpaqueMVar ty.appArg!
+        s2.mvarId.assign (mkApp3 (mkConst ``Or.inr) ty.appFn!.appArg! ty.appArg! m)
+        solveValue m.mvarId! depth
+      return
     if depth > 0 then
       if let some h := (← refuteFacts.run #[]).1 then
         g.assign (← mkFalseElim (← g.getType) h)
