@@ -363,6 +363,8 @@ theorem word_cancel' {w : Nat} (x y : BitVec w) : x - (x - y) = y := by
 
 structure LinSt where
   atoms : Array Expr := #[]
+  /-- Shifts that are read as products. -/
+  opened : Array Expr := #[]
 
 def bvTy (w : Nat) : Expr := mkApp (mkConst ``BitVec) (mkNatLit w)
 def litW (w n : Nat) : Expr := mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit w) (mkNatLit n)
@@ -404,13 +406,15 @@ partial def parseLin (e : Expr) : StateM LinSt Expr := do
   | (``HMul.hMul, #[_, _, _, _, a, b]) =>
     if let some n := wordLit? a then return mkApp2 (mkConst ``Lin.mul) (← parseLin b) (mkNatLit n)
     else atom e
+  | (``HShiftLeft.hShiftLeft, #[_, _, _, _, a, k]) =>
+    if (← get).opened.contains e then return mkApp2 (mkConst ``Lin.shl) (← parseLin a) (mkNatLit (k.nat?.getD 0)) else atom e
   | _ => atom e
 where
   atom (e : Expr) : StateM LinSt Expr := do
     let s ← get
     match s.atoms.findIdx? (· == e) with
     | some i => return mkApp (mkConst ``Lin.atom) (mkNatLit i)
-    | none => set { atoms := s.atoms.push e : LinSt }; return mkApp (mkConst ``Lin.atom) (mkNatLit s.atoms.size)
+    | none => set { s with atoms := s.atoms.push e }; return mkApp (mkConst ``Lin.atom) (mkNatLit s.atoms.size)
 
 /-- Coefficients modulo `2 ^ w` of a term with `n` atoms. -/
 partial def polyOf (e : Expr) (n : Nat) (w : Nat := 64) : Array Nat :=
@@ -425,6 +429,7 @@ partial def polyOf (e : Expr) (n : Nat) (w : Nat := 64) : Array Nat :=
   | (``Lin.neg, #[a]) => (polyOf a n w).map fun x => (m - x) % m
   | (``Lin.not, #[a]) => let p := (polyOf a n w).map fun x => (m - x) % m; p.set! 0 ((p[0]! + m - 1) % m)
   | (``Lin.mul, #[a, k]) => (polyOf a n w).map fun x => x * nat k % m
+  | (``Lin.shl, #[a, k]) => (polyOf a n w).map fun x => x * (2 ^ nat k % m) % m
   | _ => z
 
 def wordTy : Expr := bvTy 64
@@ -483,8 +488,8 @@ def absEq {m : Type → Type} [Monad m] [MonadControlT MetaM m] [MonadLiftT Meta
     return r
 
 /-- Proof that two sums of words of width `w` are equal, if they are. -/
-def linEq? (a b : Expr) (w : Nat := 64) : MetaM (Option Expr) := do
-  let ((la, lb), s) := (do let x ← parseLin a; let y ← parseLin b; return (x, y) : StateM LinSt (Expr × Expr)).run {}
+def linEq? (a b : Expr) (w : Nat := 64) (opened : Array Expr := #[]) : MetaM (Option Expr) := do
+  let ((la, lb), s) := (do let x ← parseLin a; let y ← parseLin b; return (x, y) : StateM LinSt (Expr × Expr)).run { opened }
   if polyOf la s.atoms.size w != polyOf lb s.atoms.size w then return none
   let vals := s.atoms.filter (·.isApp)
   let rfl' := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
@@ -493,13 +498,35 @@ def linEq? (a b : Expr) (w : Nat := 64) : MetaM (Option Expr) := do
     return (sub b, mkAppN (mkConst ``Lin.eq) #[mkNatLit w, mkNatLit (2 ^ w), ρ, la, lb, rfl', rfl'])
   return some h
 
+/-- Shifts that meet the word they shift in the same sum, or that shift a sum. -/
+def shiftsIn (e : Expr) : Array Expr := Id.run do
+  let mut opened := #[]
+  for _ in [0:3] do
+    let (_, s) := (parseLin e).run { opened }
+    let base (t : Expr) : Expr := match t.getAppFnArgs with
+      | (``HShiftLeft.hShiftLeft, #[_, _, _, _, a, k]) => if k.nat?.isSome then a else t
+      | _ => t
+    let bs := s.atoms.map base
+    let mut new := #[]
+    for (t, b) in s.atoms.zip bs do
+      if t == b then continue
+      let sum := match b.getAppFn.constName? with
+        | some n => [``HAdd.hAdd, ``HSub.hSub, ``Neg.neg].contains n || (n == ``HMul.hMul && (wordLit? b.appFn!.appArg!).isSome)
+        | none => false
+      if sum || (bs.filter (· == b)).size > 1 then new := new.push t
+    if new.isEmpty then break
+    opened := opened ++ new
+  return opened
+
 def linNorm (e : Expr) : MetaM (Option (Expr × Expr)) := do
   let some w ← widthOf? e | return none
   if w == 0 then return none
-  let (l, s) := (parseLin e).run {}
+  let (l0, s0) := (parseLin e).run {}
+  let opened := if s0.atoms.any (·.isAppOfArity ``HShiftLeft.hShiftLeft 6) && !(e.isAppOf ``HMul.hMul) then shiftsIn e else #[]
+  let (l, s) := if opened.isEmpty then (l0, s0) else (parseLin e).run { opened }
   let e' := buildLin s.atoms (polyOf l s.atoms.size w) w
   if e' == e then return none
-  let some h ← linEq? e e' w | return none
+  let some h ← linEq? e e' w opened | return none
   return some (e', h)
 
 simproc_decl linAdd ((_ + _ : BitVec _)) := fun e => do
@@ -954,6 +981,135 @@ end
     rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
     have h2 : x.clz.toNat < 64 := by have := BitVec.lt_def.1 h1; simpa using this
     simp; omega
+/-! Division by a constant as a product: `d * m = 2 ^ s + e` with a small `e`. -/
+theorem magic_nat {x m s d e n : Nat} (hx : x < 2 ^ n) (hd : 0 < d) (h : d * m = 2 ^ s + e) (he : e * 2 ^ n ≤ 2 ^ s) : x * m / 2 ^ s = x / d := by
+  have hp : 0 < 2 ^ s := Nat.two_pow_pos s
+  have h1 := Nat.div_add_mod x d
+  have h2 := Nat.mod_lt x hd
+  generalize x / d = q at *; generalize x % d = r at *
+  -- d * (x * m) = x * 2 ^ s + x * e
+  have h3 : d * (x * m) = x * 2 ^ s + x * e := by rw [Nat.mul_left_comm, h, Nat.mul_add]
+  have h4 : x * e < 2 ^ s ∨ e = 0 := by
+    rcases Nat.eq_zero_or_pos e with h | h
+    · exact .inr h
+    · left; calc x * e < 2 ^ n * e := Nat.mul_lt_mul_of_pos_right hx h
+        _ ≤ 2 ^ s := by rw [Nat.mul_comm]; exact he
+  have h5 : x * 2 ^ s + 2 ^ s ≤ d * ((q + 1) * 2 ^ s) := by
+    have : x + 1 ≤ d * (q + 1) := by rw [Nat.mul_add]; omega
+    calc x * 2 ^ s + 2 ^ s = (x + 1) * 2 ^ s := by rw [Nat.add_mul, Nat.one_mul]
+      _ ≤ d * (q + 1) * 2 ^ s := Nat.mul_le_mul_right _ this
+      _ = d * ((q + 1) * 2 ^ s) := Nat.mul_assoc ..
+  apply Nat.div_eq_of_lt_le
+  · refine Nat.le_of_mul_le_mul_left ?_ hd
+    rw [h3, ← Nat.mul_assoc]
+    have : d * q * 2 ^ s ≤ x * 2 ^ s := Nat.mul_le_mul_right _ (by omega)
+    omega
+  · refine Nat.lt_of_mul_lt_mul_left (a := d) ?_
+    rcases h4 with h4 | h4
+    · omega
+    · subst h4; rw [h3]; omega
+theorem magic_word {n w : Nat} (x : BitVec n) (m s d e : Nat) (hd : 0 < d) (h : d * m = 2 ^ s + e) (he : e * 2 ^ n ≤ 2 ^ s) (hd2 : d < 2 ^ n)
+    (hm : m * 2 ^ n ≤ 2 ^ w) : (BitVec.ofNat w m * x.setWidth w).toNat / 2 ^ s = (x / BitVec.ofNat n d).toNat := by
+  have hnp := Nat.two_pow_pos n
+  have hx := x.isLt
+  have hm1 : m ≤ 2 ^ w := Nat.le_trans (Nat.le_mul_of_pos_right _ hnp) hm
+  have h1 : m * x.toNat < 2 ^ w := by
+    rcases Nat.eq_zero_or_pos m with h0 | h0
+    · subst h0; rw [Nat.zero_mul]; exact Nat.two_pow_pos w
+    · exact Nat.lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_left hx h0) hm
+  rw [BitVec.toNat_mul, BitVec.toNat_ofNat, BitVec.toNat_setWidth, ← Nat.mul_mod, Nat.mod_eq_of_lt h1, BitVec.toNat_udiv, BitVec.toNat_ofNat,
+    Nat.mod_eq_of_lt hd2, Nat.mul_comm, magic_nat hx hd h he]
+theorem magic_shr {n w : Nat} (x : BitVec n) (m s d e : Nat) (hd : 0 < d) (h : d * m = 2 ^ s + e) (he : e * 2 ^ n ≤ 2 ^ s) (hd2 : d < 2 ^ n)
+    (hm : m * 2 ^ n ≤ 2 ^ w) (hnw : n ≤ w) : (BitVec.ofNat w m * x.setWidth w) >>> s = (x / BitVec.ofNat n d).setWidth w := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow, magic_word x m s d e hd h he hd2 hm, BitVec.toNat_setWidth, Nat.mod_eq_of_lt]
+  exact Nat.lt_of_lt_of_le (BitVec.isLt _) (Nat.pow_le_pow_right (by omega) hnw)
+theorem magic_ext {n w : Nat} (x : BitVec n) (m s d e k : Nat) (hd : 0 < d) (h : d * m = 2 ^ s + e) (he : e * 2 ^ n ≤ 2 ^ s) (hd2 : d < 2 ^ n)
+    (hm : m * 2 ^ n ≤ 2 ^ w) : (BitVec.ofNat w m * x.setWidth w).extractLsb' s k = (x / BitVec.ofNat n d).setWidth k := by
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.extractLsb'_toNat, Nat.shiftRight_eq_div_pow, magic_word x m s d e hd h he hd2 hm, BitVec.toNat_setWidth]
+theorem quot_width {n k v : Nat} (x : BitVec n) (d : Nat) (h : 2 ^ n ≤ d * 2 ^ k) (hd2 : d < 2 ^ n) :
+    ((x / BitVec.ofNat n d).setWidth k).setWidth v = (x / BitVec.ofNat n d).setWidth v := by
+  have hx := x.isLt
+  have : (x / BitVec.ofNat n d).toNat < 2 ^ k := by
+    rw [BitVec.toNat_udiv, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hd2]
+    exact Nat.div_lt_of_lt_mul (by omega)
+  apply BitVec.eq_of_toNat_eq
+  rw [BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_setWidth, Nat.mod_eq_of_lt this]
+/-- `lit m * x.setWidth w` with a shift by `s` that is a division: `x`, its width, `m`, `d`. -/
+def magic? (p : Expr) (s : Nat) : MetaM (Option (Expr × Nat × Nat × Nat × Nat)) := do
+  let_expr HMul.hMul _ _ _ _ a b := p | return none
+  let some m := wordLit? a | return none
+  let_expr BitVec.setWidth _ _ x := b | return none
+  let some n ← widthOf? x | return none
+  let some w ← widthOf? p | return none
+  if m < 2 || s > 200 || n > w then return none
+  let d := (2 ^ s + m - 1) / m
+  if d < 2 || d ≥ 2 ^ n then return none
+  let e := d * m - 2 ^ s
+  if e * 2 ^ n ≤ 2 ^ s && m * 2 ^ n ≤ 2 ^ w then return some (x, n, w, m, d) else return none
+def magicArgs (x : Expr) (n w m s d : Nat) : MetaM (Array Expr) := do
+  let dec (p : Expr) : MetaM Expr := mkDecideProof p
+  let pw (k : Nat) := mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit k]
+  let mul (a b : Expr) := mkAppM ``HMul.hMul #[a, b]
+  let e := d * m - 2 ^ s
+  return #[mkNatLit n, mkNatLit w, x, mkNatLit m, mkNatLit s, mkNatLit d, mkNatLit e, ← dec (← mkAppM ``LT.lt #[mkNatLit 0, mkNatLit d]),
+    ← dec (← mkEq (← mul (mkNatLit d) (mkNatLit m)) (← mkAppM ``HAdd.hAdd #[← pw s, mkNatLit e])),
+    ← dec (← mkAppM ``LE.le #[← mul (mkNatLit e) (← pw n), ← pw s]), ← dec (← mkAppM ``LT.lt #[mkNatLit d, ← pw n]),
+    ← dec (← mkAppM ``LE.le #[← mul (mkNatLit m) (← pw n), ← pw w])]
+simproc_decl magicShr ((_ : BitVec _) >>> (_ : Nat)) := fun e => do
+  let_expr HShiftRight.hShiftRight _ _ _ _ p s := e | return .continue
+  let some s := s.nat? | return .continue
+  let some (x, n, w, m, d) ← magic? p s | return .continue
+  let h := mkAppN (mkConst ``magic_shr) ((← magicArgs x n w m s d).push (← leDec n w))
+  let new := mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit n) (mkNatLit w) (← mkAppM ``HDiv.hDiv #[x, litW n d])
+  return .visit { expr := new, proof? := mkExpectedPropHint h (← mkEq e new) }
+simproc_decl magicExt (BitVec.extractLsb' _ _ _) := fun e => do
+  let_expr BitVec.extractLsb' _ s k p := e | return .continue
+  let some s := s.nat? | return .continue
+  let some k := k.nat? | return .continue
+  let some (x, n, w, m, d) ← magic? p s | return .continue
+  let a ← magicArgs x n w m s d
+  let h := mkAppN (mkConst ``magic_ext) (a[0:7].toArray ++ #[mkNatLit k] ++ a[7:].toArray)
+  let new := mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit n) (mkNatLit k) (← mkAppM ``HDiv.hDiv #[x, litW n d])
+  return .visit { expr := new, proof? := mkExpectedPropHint h (← mkEq e new) }
+simproc_decl quotWidth (BitVec.setWidth _ (BitVec.setWidth _ (_ / _))) := fun e => do
+  let_expr BitVec.setWidth _ v i := e | return .continue
+  let_expr BitVec.setWidth _ k q := i | return .continue
+  let_expr HDiv.hDiv _ _ _ _ x d := q | return .continue
+  let some n ← widthOf? x | return .continue
+  let some d := wordLit? d | return .continue
+  let some k := k.nat? | return .continue
+  if k ≥ n || 2 ^ n > d * 2 ^ k then return .continue
+  let pw (k : Nat) := mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit k]
+  let h := mkAppN (mkConst ``quot_width) #[mkNatLit n, mkNatLit k, v, x, mkNatLit d,
+    ← mkDecideProof (← mkAppM ``LE.le #[← pw n, ← mkAppM ``HMul.hMul #[mkNatLit d, ← pw k]]), ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit d, ← pw n])]
+  let new := mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit n) v q
+  return .visit { expr := new, proof? := mkExpectedPropHint h (← mkEq e new) }
+
+/-! Conditions as numbers -/
+section
+variable {w : Nat} {p q : Prop} [Decidable p] [Decidable q]
+theorem bit_and_bit : ((if p then 1#w else 0#w) &&& (if q then 1#w else 0#w)) = if p ∧ q then 1#w else 0#w := by
+  by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+theorem bit_or_bit : ((if p then 1#w else 0#w) ||| (if q then 1#w else 0#w)) = if p ∨ q then 1#w else 0#w := by
+  by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+@[a64_val] theorem bits_and1 : ((if p then 1#w else 0#w) &&& (if q then 1#w else 0#w)) = if p ∧ q then 1#w else 0#w := bit_and_bit
+@[a64_val] theorem bits_and2 : ((if p then 0#w else 1#w) &&& (if q then 1#w else 0#w)) = if ¬ p ∧ q then 1#w else 0#w := by
+  rw [← bit_and_bit]; by_cases hp : p <;> simp [hp]
+@[a64_val] theorem bits_and3 : ((if p then 1#w else 0#w) &&& (if q then 0#w else 1#w)) = if p ∧ ¬ q then 1#w else 0#w := by
+  rw [← bit_and_bit]; by_cases hq : q <;> simp [hq]
+@[a64_val] theorem bits_and4 : ((if p then 0#w else 1#w) &&& (if q then 0#w else 1#w)) = if ¬ p ∧ ¬ q then 1#w else 0#w := by
+  rw [← bit_and_bit]; by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+@[a64_val] theorem bits_or1 : ((if p then 1#w else 0#w) ||| (if q then 1#w else 0#w)) = if p ∨ q then 1#w else 0#w := bit_or_bit
+@[a64_val] theorem bits_or2 : ((if p then 0#w else 1#w) ||| (if q then 1#w else 0#w)) = if ¬ p ∨ q then 1#w else 0#w := by
+  rw [← bit_or_bit]; by_cases hp : p <;> simp [hp]
+@[a64_val] theorem bits_or3 : ((if p then 1#w else 0#w) ||| (if q then 0#w else 1#w)) = if p ∨ ¬ q then 1#w else 0#w := by
+  rw [← bit_or_bit]; by_cases hq : q <;> simp [hq]
+@[a64_val] theorem bits_or4 : ((if p then 0#w else 1#w) ||| (if q then 0#w else 1#w)) = if ¬ p ∨ ¬ q then 1#w else 0#w := by
+  rw [← bit_or_bit]; by_cases hp : p <;> by_cases hq : q <;> simp [hp, hq]
+end
+
 /-- The sign as a mask. -/
 theorem sign_mask {n : Nat} (x : BitVec (n + 1)) : x.sshiftRight n = if x.toInt < 0 then BitVec.allOnes (n + 1) else 0#(n + 1) := by
   have hm : (x.toInt < 0) = (x.msb = true) := by rw [BitVec.msb_eq_toInt]; simp

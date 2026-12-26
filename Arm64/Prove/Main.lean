@@ -82,7 +82,7 @@ unsafe def mkCx (imgE : Expr) : MetaM Cx := do
     if d.userName == `halign then
       sctx := sctx.setSimpTheorems (sctx.simpTheorems.push (← ({} : SimpTheorems).add (.fvar d.fvarId) #[] d.toExpr))
   let mut own : Simp.Simprocs := {}
-  for n in #[``eqLin, ``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask, ``appDiv, ``appMod, ``appShr] do own ← own.add n true
+  for n in #[``eqLin, ``magicShr, ``magicExt, ``quotWidth, ``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask, ``appDiv, ``appMod, ``appShr] do own ← own.add n true
   let mut wires : Simp.Simprocs := {}
   for n in #[``wireOr, ``wireAnd, ``wireApp, ``wireShl, ``wireShr, ``wireRor, ``wireExt, ``wireSet] do wires ← wires.add n true
   return { image, imgE, sctx, procs := #[procs, own, wires] }
@@ -752,7 +752,7 @@ elab "a64_post" : tactic => do
     let ws ← g.withContext <| vs.mapM fun v => do return (tyWidth? (← whnfR (← v.getType))).getD 1000
     let n := ws.foldl (· + ·) 0
     if n > 0 && n ≤ 24 then if ← byTruth g then continue
-    try evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+    try evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
     catch ex =>
       a64Log fun _ => return s!"post: {← ex.toMessageData.toString}"
       throw ex
@@ -1068,6 +1068,29 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
     if let some h := (← refuteFacts.run #[]).1 then
       g.assign (← mkFalseElim (← g.getType) h)
       return
+    -- a fact about a value that is chosen by a condition
+    if depth < 6 then
+      for d in (← getLCtx).decls.toList.reduceOption.reverse do
+        if d.isImplementationDetail || !(← isProp d.type) then continue
+        let some c := inner? (← instantiateMVars d.type) | continue
+        let (s1, s2) ← g.byCases c `h
+        for s in #[s1, s2] do
+          if let some g ← underFact s.mvarId s.fvarId c then solveValue g (depth + 1)
+        return
+    -- a small remainder under an operation on bits
+    if depth < 6 then
+      for t in (← instantiateMVars (← g.getType)) :: (← (← getLCtx).decls.toList.reduceOption.filterM fun d => return !d.isImplementationDetail && (← isProp d.type)).map (·.type) do
+        let some (r, d) := smallMod? (← instantiateMVars t) | continue
+        let some w ← widthOf? r | continue
+        let mut rest := g
+        for k in [0:d] do
+          let (s1, s2) ← rest.byCases (← mkEq r (litW w k)) `h
+          if let some g ← underFact s1.mvarId s1.fvarId r then solveValue g (depth + 1)
+          rest := s2.mvarId
+        rest.withContext do
+          let some h := (← refuteFacts.run #[]).1 | throwError "remainder"
+          rest.assign (← mkFalseElim (← rest.getType) h)
+        return
     -- an inequation of two words that are equal bit by bit
     if ty.isConstOf ``False then
       for d in (← getLCtx).decls.toList.reduceOption.reverse.take 4 do
@@ -1079,6 +1102,43 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
           return
     throwError "not solved: {← ppGoal g}"
 where
+  /-- A condition in a term that has no condition inside. -/
+  inner? (e : Expr) : Option Expr :=
+    (e.find? fun t => t.isAppOfArity ``ite 5 && !t.hasLooseBVars && !(t.getArg! 1).hasExprMVar && ((t.getArg! 1).find? (·.isAppOf ``ite)).isNone).map (·.getArg! 1)
+  /-- `x % d` with a small `d` under an operation on bits. -/
+  smallMod? (e : Expr) : Option (Expr × Nat) := do
+    let isMod (t : Expr) : Option Nat := do
+      let (``HMod.hMod, #[ty, _, _, _, _, d]) := t.getAppFnArgs | none
+      let _ ← tyWidth? ty
+      let d ← wordLit? d
+      if 2 ≤ d && d ≤ 12 && !t.hasLooseBVars then some d else none
+    let op ← e.find? fun t => [``HXor.hXor, ``HAnd.hAnd, ``HOr.hOr].any (t.isAppOfArity · 6) && (t.find? fun t => (isMod t).isSome).isSome
+    let r ← op.find? fun t => (isMod t).isSome
+    return (r, ← isMod r)
+  /-- Use the new fact `h` in the facts that hold the condition `c`. -/
+  underFact (g : MVarId) (h : FVarId) (c : Expr) : X (Option MVarId) := do
+    let mut g := g
+    for d in ← g.withContext getLCtx do
+      if d.isImplementationDetail || d.fvarId == h then continue
+      let r ← g.withContext do
+        let t ← instantiateMVars d.type
+        unless (t.find? (· == c)).isSome && (← isProp t) do return some g
+        -- as a rule for the condition itself: an equation `x = f x` would loop
+        let hp ← if (← instantiateMVars (← h.getType)) == c then mkEqTrue (mkFVar h) else pure (mkFVar h)
+        let ts ← ({} : SimpTheorems).add (.fvar h) #[] hp
+        let cx := (← read).sctx
+        let (r, _) ← simp t (cx.setSimpTheorems (cx.simpTheorems.push ts)) (← read).procs
+        return (← applySimpResultToLocalDecl g d.fvarId r false).map (·.2)
+      let some g' := r | return none
+      g := g'
+    if ((← instantiateMVars (← g.getType)).find? (· == c)).isSome then
+      let r ← g.withContext do
+        let hp ← if (← instantiateMVars (← h.getType)) == c then mkEqTrue (mkFVar h) else pure (mkFVar h)
+        let ts ← ({} : SimpTheorems).add (.fvar h) #[] hp
+        let cx := (← read).sctx
+        return (← simpTarget g (cx.setSimpTheorems (cx.simpTheorems.push ts)) (← read).procs).1
+      return r
+    return some g
   /-- A byte of a word against a digit of a number: the whole word is compared once. -/
   wordStep (g : MVarId) : X Bool := g.withContext do
     let some (_, l, r) := (← instantiateMVars (← g.getType)).eq? | return false
