@@ -356,6 +356,9 @@ end Arm64.Prove
 namespace Arm64.Prove
 open Lean Meta Simp Arm64.Machine
 
+theorem word_cancel' {w : Nat} (x y : BitVec w) : x - (x - y) = y := by
+  rw [BitVec.sub_eq_add_neg, BitVec.neg_sub, ← BitVec.add_assoc, BitVec.add_right_neg, BitVec.zero_add]
+
 /-! ### Sums -/
 
 structure LinSt where
@@ -508,6 +511,44 @@ simproc_decl linSub ((_ - _ : BitVec _)) := fun e => do
 simproc_decl linNeg ((-_ : BitVec _)) := fun e => do
   let some (e', h) ← linNorm e | return .continue
   return .done { expr := e', proof? := h }
+
+theorem eq_shift {w : Nat} {t k c v : BitVec w} (h : k - c = v) : (t + c = k) = (t = v) := by
+  subst h; apply propext; constructor
+  · intro h; rw [← h, BitVec.add_sub_cancel]
+  · intro h; rw [h, BitVec.sub_add_cancel]
+theorem eq_flip {w : Nat} {t k c v : BitVec w} (h : c - k = v) : (c - t = k) = (t = v) := by
+  subst h; apply propext; constructor
+  · intro h; rw [← h, word_cancel']
+  · intro h; rw [h, word_cancel']
+theorem eq_neg {w : Nat} {t k v : BitVec w} (h : -k = v) : (-t = k) = (t = v) := by
+  subst h; apply propext; constructor
+  · intro h; rw [← h, BitVec.neg_neg]
+  · intro h; rw [h, BitVec.neg_neg]
+/-- An equation of a sum with a constant and a constant. -/
+simproc_decl eqLin ((_ : BitVec _) = _) := fun e => do
+  let_expr Eq _ a b := e | return .continue
+  let some k := wordLit? b | return .continue
+  if (wordLit? a).isSome then return .continue
+  let some w ← widthOf? a | return .continue
+  let m := 2 ^ w
+  let give (n : Name) (t : Expr) (v : Nat) (lhs : Expr) : SimpM Simp.Step := do
+    let vE := litW w v
+    let h ← mkAppOptM n #[none, some t, some b, none, none, some (← mkExpectedTypeHint (← mkEqRefl vE) (← mkEq lhs vE))]
+    let new ← mkEq t vE
+    return .visit { expr := new, proof? := some (mkExpectedPropHint h (← mkEq e new)) }
+  match a.getAppFnArgs with
+  | (``HAdd.hAdd, #[_, _, _, _, t, c]) =>
+    let some c' := wordLit? c | return .continue
+    give ``eq_shift t ((k + m - c') % m) (bSub w b c)
+  | (``HSub.hSub, #[_, _, _, _, c, t]) =>
+    let some c' := wordLit? c | return .continue
+    give ``eq_flip t ((c' + m - k) % m) (bSub w c b)
+  | (``Neg.neg, #[_, _, t]) =>
+    let vE := litW w ((m - k) % m)
+    let h ← mkAppOptM ``eq_neg #[none, some t, some b, none, some (← mkExpectedTypeHint (← mkEqRefl vE) (← mkEq (bNeg w b) vE))]
+    let new ← mkEq t vE
+    return .visit { expr := new, proof? := some (mkExpectedPropHint h (← mkEq e new)) }
+  | _ => return .continue
 
 /-- `y ++ x` with its widths (of `y`, of `x`). -/
 def appParts? (e : Expr) : Option (Nat × Nat × Expr × Expr) := do

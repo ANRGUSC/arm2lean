@@ -1055,7 +1055,9 @@ def decideP (P : Expr) : Y Decision := do
     if d.isImplementationDetail then continue
     if d.type == P then return .yes (← mkEqTrue d.toExpr)
     if d.type == np then return .no (← mkEqFalse d.toExpr)
-  if let some r ← decideBounds P then return r
+  if let some r ← decideBounds P then
+    -- the guess that a loop goes on is only for the loop itself
+    unless r matches .open_ && !(← getThe ES).loops do return r
   if (← getThe ES).loops then
     if let some c ← readCmp P (← mkFreshExprMVar P) then
       let t := match c with | .eq t .. | .lo t .. | .hi t .. => t
