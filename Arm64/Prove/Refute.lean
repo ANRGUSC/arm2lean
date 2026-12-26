@@ -1,5 +1,6 @@
 import Arm64.Machine.Entry
 import Arm64.Machine.Lemmas
+import Arm64.Machine.AnyData
 import Lean
 /-! A contract that the compiled code does not meet: one input with its whole run is the proof. -/
 namespace Arm64.Prove
@@ -35,9 +36,9 @@ def ofBytes (l : List Nat) : List Byte := l.map (BitVec.ofNat 8)
 
 /-- Addresses for the regions of an input, far from the image. -/
 def plainLayout (g : Signature) (i : In) : Layout where
-  addrs := (i.regions.foldl (fun (a : List Word × Nat) r => (a.1 ++ [BitVec.ofNat 32 a.2], a.2 + (r.length + 23) / 16 * 16)) ([], 0x40000000)).1
-  sp := BitVec.ofNat 32 (0x50000000 + (g.stack + 7) / 8 * 8)
-  ret := 0x60000000#32
+  addrs := (i.regions.foldl (fun (a : List Word × Nat) r => (a.1 ++ [BitVec.ofNat 64 a.2], a.2 + (r.length + 23) / 16 * 16)) ([], 0x40000000)).1
+  sp := BitVec.ofNat 64 (0x50000000 + (g.stack + 15) / 16 * 16)
+  ret := 0x60000000#64
 
 /-- At most about 300 elements, spread over the list. -/
 def thin {α} (l : List α) : List α :=

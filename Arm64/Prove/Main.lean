@@ -21,18 +21,30 @@ theorem typed_int {n : Nat} (m : Nat) (hm : m = 8 * n) (h8 : m ≤ 64) (h : type
     apply BitVec.eq_of_toNat_eq
     simp only [BitVec.toNat_setWidth]
     rw [Nat.mod_eq_of_lt h.1, Nat.mod_eq_of_lt v.isLt]
-theorem typed_int8 (h : typed (.int 8 sg :: ps) vs bss = true) :
-    ∃ (hi lo : Word) (vs' : List (BitVec 64)), vs = (hi ++ lo) :: vs' ∧ typed ps vs' bss = true := by
-  cases vs with
-  | nil => cases bss <;> simp [typed] at h
-  | cons v vs =>
-    refine ⟨v.extractLsb' 32 32, v.extractLsb' 0 32, vs, ?_, by cases bss <;> simp_all [typed]⟩
-    congr 1
-    apply BitVec.eq_of_getLsbD_eq; intro i hi
-    simp only [BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
-    by_cases h : i < 32
-    · simp [h]
-    · simp [h, show i - 32 < 32 by omega, show 32 + (i - 32) = i by omega]
+/-- A small argument in its register: unknown bits above it. -/
+theorem arg_low {n m k : Nat} {v : Word} {x : BitVec m} (hm : m = 8 * n) (hk : k + m = 64) (h : low n v = low n (x.setWidth 64)) :
+    ∃ hi : BitVec k, v = (hi ++ x).cast hk := by
+  subst hm
+  refine ⟨v.extractLsb' (8 * n) k, ?_⟩
+  apply BitVec.eq_of_getLsbD_eq; intro i hi
+  have h1 := congrArg (·.getLsbD i) h
+  simp only [low_bit, BitVec.getLsbD_setWidth, hi, decide_true, Bool.true_and] at h1
+  simp only [BitVec.getLsbD_cast, BitVec.getLsbD_append, BitVec.getLsbD_extractLsb']
+  by_cases h2 : i < 8 * n
+  · simpa [h2] using h1
+  · simp [h2, show i - 8 * n < k by omega, show 8 * n + (i - 8 * n) = i by omega]
+theorem arg1 {v : Word} {x : BitVec 8} (h : low 1 v = low 1 (x.setWidth 64)) : ∃ hi : BitVec 56, v = (hi ++ x : BitVec 64) := by
+  obtain ⟨hi, e⟩ := arg_low (k := 56) (by decide) (by decide) h
+  exact ⟨hi, by apply BitVec.eq_of_toNat_eq; rw [e, BitVec.toNat_cast]⟩
+theorem arg2 {v : Word} {x : BitVec 16} (h : low 2 v = low 2 (x.setWidth 64)) : ∃ hi : BitVec 48, v = (hi ++ x : BitVec 64) := by
+  obtain ⟨hi, e⟩ := arg_low (k := 48) (by decide) (by decide) h
+  exact ⟨hi, by apply BitVec.eq_of_toNat_eq; rw [e, BitVec.toNat_cast]⟩
+theorem arg4 {v : Word} {x : BitVec 32} (h : low 4 v = low 4 (x.setWidth 64)) : ∃ hi : BitVec 32, v = (hi ++ x : BitVec 64) := by
+  obtain ⟨hi, e⟩ := arg_low (k := 32) (by decide) (by decide) h
+  exact ⟨hi, by apply BitVec.eq_of_toNat_eq; rw [e, BitVec.toNat_cast]⟩
+theorem arg8 {v w : Word} (h : low 8 v = low 8 w) : v = w := by
+  have e : ∀ v : Word, low 8 v = v := by intro v; simp only [low]; rw [BitVec.setWidth_eq, BitVec.setWidth_eq]
+  rwa [e, e] at h
 theorem typed_region (h : typed (.region w :: ps) vs bss = true) :
     ∃ (B : List Byte) (bss' : List (List Byte)), bss = B :: bss' ∧ typed ps vs bss' = true := by
   cases bss with
@@ -50,13 +62,6 @@ theorem list_cons {l : List Byte} {n : Nat} (h : l.length = n + 1) : ∃ a l', l
   cases l with
   | nil => simp at h
   | cons a l => exact ⟨a, l, rfl, by simpa using h⟩
-theorem hi_append (hi lo : Word) : ((hi ++ lo : BitVec 64) >>> 32).setWidth 32 = hi := by
-  apply BitVec.eq_of_getLsbD_eq; intro i hi'
-  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_append, hi']
-  simp [show ¬ 32 + i < 32 by omega]
-theorem lo_append (hi lo : Word) : (hi ++ lo : BitVec 64).setWidth 32 = lo := by
-  apply BitVec.eq_of_getLsbD_eq; intro i hi'
-  simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_append, hi']; simp
 end
 
 open Lean Meta Elab Tactic
@@ -77,7 +82,7 @@ unsafe def mkCx (imgE : Expr) : MetaM Cx := do
     if d.userName == `halign then
       sctx := sctx.setSimpTheorems (sctx.simpTheorems.push (← ({} : SimpTheorems).add (.fvar d.fvarId) #[] d.toExpr))
   let mut own : Simp.Simprocs := {}
-  for n in #[``divLt, ``divLe, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``maskLit, ``andMasks, ``orMask] do own ← own.add n true
+  for n in #[``divLt, ``divLe, ``joinAdd, ``joinOr, ``joinExt, ``lowMask, ``linAdd, ``linSub, ``linNeg, ``litFirst, ``msbLit, ``extApp, ``setApp, ``shrApp, ``andMasks, ``orMask] do own ← own.add n true
   return { image, imgE, sctx, procs := #[procs, own] }
 
 /-- Names of the definitions that a contract is made of. -/
@@ -261,14 +266,15 @@ where
       return (r.expr, ← r.getProof)
     let (r', hr) ← dos w.r
     let (f', hf) ← match w.f.getAppFnArgs with
-      | (``subFlags, #[a, b, _]) =>
+      | (``subFlags, #[wE, a, b, _]) =>
+        let some wn := natLit? wE | throwError "width"
         let (a', ha) ← dos a; let (b', hb) ← dos b
-        pure (mkApp3 (mkConst ``subFlags) a' b' (wSub a' b'), mkApp6 (mkConst ``subFlags_congr) a a' b b' ha hb)
+        pure (mkApp4 (mkConst ``subFlags) wE a' b' (bSub wn a' b'), mkApp7 (mkConst ``subFlags_congr) wE a a' b b' ha hb)
       | _ => pure (w.f, ← mkEqRefl w.f)
     let (C', hC) ← dos w.C
     let w' := { w with r := r', f := f', C := C' }
     let m ← mkFreshExprSyntheticOpaqueMVar w'.expr
-    g.assign (← mkNamed ``WP.cast [(`E, w.E), (`G, w.G), (`r, w.r), (`pc, w.pc), (`f, w.f), (`it, w.it), (`C, w.C), (`Q, w.Q),
+    g.assign (← mkNamed ``WP.cast [(`E, w.E), (`G, w.G), (`r, w.r), (`pc, w.pc), (`f, w.f), (`C, w.C), (`Q, w.Q),
       (`r', r'), (`f', f'), (`C', C'), (`hr, hr), (`hf, hf), (`hC, hC), (`h, m)])
     return some m.mvarId!
 
@@ -491,8 +497,6 @@ elab "a64_shape" : tactic => do
     let x := mkIdent (.mkSimple s!"x{k}")
     let hty := nm `hty j; let vs' := nm `vs (j + 1); let hty' := nm `hty (j + 1)
     match p with
-    | .int 8 _ =>
-      evalTactic (← `(tactic| obtain ⟨$(mkIdent (.mkSimple s!"x{k}h")), $x, $vs', $rfl', $hty'⟩ := typed_int8 $hty))
     | .int n _ => evalTactic (← `(tactic| obtain ⟨$x, $vs', $rfl', $hty'⟩ := typed_int $(quote (8 * n)) (by decide) (by decide) $hty))
     | .region _ =>
       let B := mkIdent (.mkSimple s!"B{nr}"); let a := mkIdent (.mkSimple s!"a{nr}")
@@ -507,7 +511,7 @@ elab "a64_shape" : tactic => do
   evalTactic (← `(tactic| obtain $rfl' := len_nil $(nm `hlen nr)))
   evalTactic (← `(tactic| clear $(nm `hty j) $(nm `hlen nr)))
 
-theorem Env.Ok.bounds {E : Env} {img G} (h : E.Ok img G) : ∀ g ∈ G, g.1.toNat + g.2 < 2 ^ 32 := h.bound
+theorem Env.Ok.bounds {E : Env} {img G} (h : E.Ok img G) : ∀ g ∈ G, g.1.toNat + g.2 < 2 ^ 64 := h.bound
 
 /-- Put the goal of `a64_shape` into the form that the executor works on. -/
 elab "a64_init" : tactic => do
@@ -522,13 +526,13 @@ elab "a64_init" : tactic => do
   let hnn := mkIdent `hnn; let r := mkIdent `r
   let he ← g.withContext do
     let v ← getConstInfoDefn imgE.constName!
-    let some n ← getBitVecValue? v.value.getAppArgs[2]! | throwError "entry"
+    let some n ← getBitVecValue? v.value.getAppArgs[1]! | throwError "entry"
     let e := wordLit n.2.toNat
     mkExpectedTypeHint (← mkEqRefl e) (← mkEq (mkApp (mkConst ``Image.entry) imgE) e)
   let hd ← g.withContext do
     let lhs := mkApp (mkConst ``Image.data) imgE
     let v ← getConstInfoDefn imgE.constName!
-    let d := v.value.getAppArgs[4]!
+    let d := v.value.getAppArgs[3]!
     mkExpectedTypeHint (← mkEqRefl d) (← mkEq lhs d)
   let g ← g.assert `a64_entry (← inferType he) he
   let (_, g) ← g.intro1P
@@ -536,25 +540,37 @@ elab "a64_init" : tactic => do
   let (_, g) ← g.intro1P
   replaceMainGoal [g]
   let ce := mkIdent `a64_entry; let cd := mkIdent `a64_data
-  evalTactic (← `(tactic| simp only [$ce:ident, $cd:ident, segs, conts, contsAny, dataAny, putArgs, place, $(mkIdent sigE.constName!):ident, extend, List.map_nil,
-    List.map_cons, List.nil_append, List.cons_append, List.zipWith_cons_cons, List.zipWith_nil_left, List.zipWith_nil_right, List.foldr_cons, List.foldr_nil, Signature.argBytes, slots,
-    List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true, true_and, forall_const, BitVec.setWidth_eq, hi_append, lo_append,
-    setWidth_low, setWidth_up, Nat.reduceMul, Nat.reduceLeDiff, Nat.reduceMod, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLT, ↓reduceIte, Fin.zero_eta, Fin.mk_one, Fin.reduceFinMk, Nat.not_lt_zero, Nat.lt_irrefl] at $hE:ident $hargs:ident $hsp:ident $hb:ident ⊢))
+  evalTactic (← `(tactic| simp only [$ce:ident, $cd:ident, segs, conts, contsAny, dataAny, putArgs, argSize, place, $(mkIdent sigE.constName!):ident, List.map_nil,
+    List.map_cons, List.nil_append, List.cons_append, List.zipWith_cons_cons, List.zipWith_nil_left, List.zipWith_nil_right, List.foldr_cons, List.foldr_nil, Signature.argBytes,
+    List.length_cons, List.length_nil, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true, true_and, forall_const, BitVec.setWidth_eq,
+    Nat.zero_add, Nat.reduceMul, Nat.reduceLeDiff, Nat.reduceMod, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLT, Nat.mul_zero, Nat.add_zero, ↓reduceIte, Fin.zero_eta, Fin.mk_one, Fin.reduceFinMk, Nat.not_lt_zero, Nat.lt_irrefl] at $hE:ident $hargs:ident $hsp:ident $hb:ident ⊢))
   evalTactic (← `(tactic| simp only [List.mem_cons, List.not_mem_nil, not_or, or_false, not_false_eq_true, and_true, zero_ne] at $hnn:ident))
   evalTactic (← `(tactic| clear $ce $cd))
+  -- one equation per argument in a register
+  let s ← unsafe evalE (List Param) (mkApp (mkConst ``List [0]) (mkConst ``Param)) (mkApp (mkConst ``Signature.params) sigE)
+  let n := min s.length 8
+  let mut eqs : Array Ident := #[]
+  for (p, i) in (s.take 8).zipIdx do
+    let hi := mkIdent (.mkSimple s!"harg{i}")
+    let this ← if s.length == 1 then `(term| $hargs) else if i == n - 1 && s.length ≤ 8 then `(term| $hargs) else `(term| And.left $hargs)
+    let lem : TSyntax `term := match p with
+      | .int 1 _ => mkIdent ``arg1 | .int 2 _ => mkIdent ``arg2 | .int 4 _ => mkIdent ``arg4 | _ => mkIdent ``arg8
+    match p with
+    | .int 1 _ | .int 2 _ | .int 4 _ => evalTactic (← `(tactic| obtain ⟨$(mkIdent (.mkSimple s!"u{i}")), $hi⟩ := $lem $this))
+    | _ => evalTactic (← `(tactic| have $hi := $lem $this))
+    unless i == n - 1 && s.length ≤ 8 do evalTactic (← `(tactic| replace $hargs := And.right $hargs))
+    eqs := eqs.push hi
   evalTactic (← `(tactic| rw [regs_eta $r]))
-  evalTactic (← `(tactic| simp only [$hargs:ident, $hsp:ident, $hlr:ident]))
+  evalTactic (← `(tactic| simp only [$[$eqs:ident],*, $hsp:ident, $hlr:ident]))
   evalTactic (← `(tactic| clear $hargs $hsp $hlr))
+  for h in eqs do evalTactic (← `(tactic| clear $h))
   let hbd := mkIdent `hbd
   evalTactic (← `(tactic| have $hbd := Env.Ok.bounds $hE))
   evalTactic (← `(tactic| simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true] at $hbd:ident))
   evalTactic (← `(tactic| have $(mkIdent `halign) := align_and $hb (by decide)))
-  for k in [0:16] do
+  for k in [0:33] do
     let i := quote k
     evalTactic (← `(tactic| try generalize $r $i = $(mkIdent (.mkSimple s!"r{k}"))))
-
-theorem optForall {α} {x : α} {p : α → Prop} : (∀ y ∈ some x, p y) ↔ p x := by simp
-theorem optNone {α} {p : α → Prop} : (∀ y ∈ (none : Option α), p y) := by simp
 
 /-- Contents of a region at the end as a list: explicit for a literal size. -/
 def outList (vals : Array Expr) (n m : Expr) : X (Expr × Option Expr) := do
@@ -573,30 +589,29 @@ def outList (vals : Array Expr) (n m : Expr) : X (Expr × Option Expr) := do
 
 theorem outs_nil : List.zipWith (fun (m : Mm) (bs : List Byte) => mout bs.length m) [] [] = [] := rfl
 
-theorem saved_of {a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 : Word} (h4 : a4 = b4) (h5 : a5 = b5) (h6 : a6 = b6) (h7 : a7 = b7) (h8 : a8 = b8)
-    (h9 : a9 = b9) (h10 : a10 = b10) (h11 : a11 = b11) (h13 : a13 = b13) :
-    let r' := regs a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15; let r := regs b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
-    r' 4 = r 4 ∧ r' 5 = r 5 ∧ r' 6 = r 6 ∧ r' 7 = r 7 ∧ r' 8 = r 8 ∧ r' 9 = r 9 ∧ r' 10 = r 10 ∧ r' 11 = r 11 ∧ r' 13 = r 13 :=
-  ⟨h4, h5, h6, h7, h8, h9, h10, h11, h13⟩
+open Lean Elab Command in
+/- Registers that a function must leave as they were, from the lists of values. -/
+run_cmd do
+  let cmd (s : String) : CommandElabM Unit := do
+    match Parser.runParserCategory (← getEnv) `command s with
+    | .ok stx => elabCommand stx
+    | .error e => throwError e
+  let ks := (List.range 11).map (· + 19) ++ [31]
+  let names (c : String) := " ".intercalate ((List.range 33).map fun i => s!"{c}{i}")
+  let hs := ks.map fun k => s!"(h{k} : a{k} = b{k})"
+  let concl := ks.map fun k => s!"r' {k} = r {k}"
+  cmd s!"theorem saved_of \{{names "a"} {names "b"} : Word} {" ".intercalate hs} :
+    let r' := regs {names "a"}; let r := regs {names "b"}
+    {" ∧ ".intercalate concl} := ⟨{", ".intercalate (ks.map fun k => s!"h{k}")}⟩"
 
-theorem post_of {img g c vs bss r r'} {C' : List Mm} (h1 : r' 4 = r 4 ∧ r' 5 = r 5 ∧ r' 6 = r 6 ∧ r' 7 = r 7 ∧ r' 8 = r 8 ∧ r' 9 = r 9 ∧ r' 10 = r 10 ∧ r' 11 = r 11 ∧ r' 13 = r 13)
-    {k : Nat} (hk : img.data.length = k) {ret : BitVec 64} (hr : resR g.result r' = ret)
-    {v0 : Word} (h0 : r' 0 = v0) (h2 : ∀ x ∈ g.result, x.1 < 4 → v0 = extend x.1 x.2 ((v0.setWidth (8 * x.1)).setWidth 64)) {outs : List (List Byte)}
+theorem post_of {img g c vs bss r r'} {C' : List Mm} (h1 : r' 19 = r 19 ∧ r' 20 = r 20 ∧ r' 21 = r 21 ∧ r' 22 = r 22 ∧ r' 23 = r 23 ∧ r' 24 = r 24 ∧
+      r' 25 = r 25 ∧ r' 26 = r 26 ∧ r' 27 = r 27 ∧ r' 28 = r 28 ∧ r' 29 = r 29 ∧ r' 31 = r 31)
+    {k : Nat} (hk : img.data.length = k) {ret : BitVec 64} (hr : resR g.result r' = ret) {outs : List (List Byte)}
     (ho : List.zipWith (fun (m : Mm) bs => mout bs.length m) (C'.drop (k + 1)) bss = outs)
     (h3 : roOk g.params bss (C'.drop (k + 1)))
     (h4 : c.post ⟨vs, bss⟩ ⟨ret, outs⟩ = true) : Post img g c vs bss r r' C' := by
-  subst hk hr ho h0
-  refine ⟨h1, ?_, h4, h3⟩
-  intro x hx hl
-  rw [show resR g.result r' = ((r' 0).setWidth (8 * x.1)).setWidth 64 by
-    rw [Option.mem_def.1 hx]; obtain ⟨n, s⟩ := x
-    simp only at hl
-    simp only [resR]
-    split
-    · rename_i h; simp at h
-    · rename_i h; simp only [Option.some.injEq, Prod.mk.injEq] at h; omega
-    · rename_i h; simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; rfl]
-  exact h2 x hx hl
+  subst hk hr ho
+  exact ⟨h1, h4, h3⟩
 
 theorem outs_cons {m : Mm} {n : Nat} {l : List Byte} {ms : List Mm} {b : List Byte} {bs ls : List (List Byte)} (hn : b.length = n) (h : mout n m = l)
     (h' : List.zipWith (fun (m : Mm) (bs : List Byte) => mout bs.length m) ms bs = ls) :
@@ -610,26 +625,25 @@ elab "a64_post" : tactic => do
   let qa := w.Q.getAppArgs
   let cE := qa[2]!
   let imgV ← getConstInfoDefn qa[0]!.constName!
-  let nd := (listElems imgV.value.getAppArgs[4]!).size
+  let nd := (listElems imgV.value.getAppArgs[3]!).size
   let v ← getConstInfoDefn cE.constName!
   let defs ← ownDefs v.value.getAppArgs[1]!.constName!
   let ids := (#[cE.constName!] ++ defs).map fun n => mkIdent n
   -- explicit outputs
-  let ((outs, ho), (ret, hr), h0, hs) ← g.withContext do
+  let ((outs, ho), (ret, hr), hs) ← g.withContext do
     let hE ← findOk w.E
     let cx ← unsafe mkCx (← inferType hE).getAppArgs[1]!
-    let act : X ((Expr × Expr) × (Expr × Expr) × Expr × Expr) := do
+    let act : X ((Expr × Expr) × (Expr × Expr) × Expr) := do
       let vals := valuesOf w.r w.f w.C
       let sig := qa[1]!
       let sigD ← delta? sig
       let sigV ← whnfCore (sigD.getD sig)
       let res := sigV.getAppArgs[1]!
-      let y0 : Y ((Expr × Expr) × Expr × Expr) := do
+      let y0 : Y ((Expr × Expr) × Expr) := do
         let hr ← evS w (mkApp2 (mkConst ``resR) res w.r)
-        let (_, h0) ← evS w (mkApp w.r (toExpr (0 : Reg)))
         let a := w.r.getAppArgs; let b := qa[5]!.getAppArgs
         let mut hs := #[]
-        for k in [4, 5, 6, 7, 8, 9, 10, 11, 13] do
+        for k in [19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31] do
           if a[k]! == b[k]! then hs := hs.push (← mkEqRefl a[k]!)
           else
             let r ← sv a[k]!
@@ -637,8 +651,8 @@ elab "a64_post" : tactic => do
             else
               let some h ← omegaProve (← mkEq (← mkAppM ``BitVec.toNat #[a[k]!]) (← mkAppM ``BitVec.toNat #[b[k]!])) | throwError "r{k} is not restored: {a[k]!}"
               hs := hs.push (← mkAppM ``BitVec.eq_of_toNat_eq #[h])
-        return (hr, h0, mkAppN (mkConst ``saved_of) (a ++ b ++ hs))
-      let ((hr, h0, hs), _) ← y0.run #[]
+        return (hr, mkAppN (mkConst ``saved_of) (a ++ b ++ hs))
+      let ((hr, hs), _) ← y0.run #[]
       let ms := (listElems w.C).toList.drop (nd + 1)
       let bs := (listElems qa[4]!).toList
       let byteL ← mkAppM ``List #[mkApp (mkConst ``BitVec) (mkNatLit 8)]
@@ -652,7 +666,7 @@ elab "a64_post" : tactic => do
         let hn ← mkExpectedTypeHint (← mkEqRefl n) (← mkEq len n)
         h ← mkAppM ``outs_cons #[hn, h1, h]
         ls ← mkAppM ``List.cons #[l, ls]
-      return ((ls, h), hr, h0, hs)
+      return ((ls, h), hr, hs)
     act.run cx |>.run' {}
   let (g', _) ← g.withContext do
     let m ← mkFreshExprSyntheticOpaqueMVar (mkApp2 w.Q w.r w.C)
@@ -663,20 +677,17 @@ elab "a64_post" : tactic => do
   let outsS ← g'.withContext <| Term.exprToSyntax outs
   let hrS ← g'.withContext <| Term.exprToSyntax hr
   let retS ← g'.withContext <| Term.exprToSyntax ret
-  let h0S ← g'.withContext <| Term.exprToSyntax h0
   let hsS ← g'.withContext <| Term.exprToSyntax hs
-  evalTactic (← `(tactic| refine post_of (k := $(quote nd)) (ret := $retS) (outs := $outsS) $hsS rfl $hrS $h0S ?_ $hoS ?_ ?_))
+  evalTactic (← `(tactic| refine post_of (k := $(quote nd)) (ret := $retS) (outs := $outsS) $hsS rfl $hrS $hoS ?_ ?_))
   let gs ← getUnsolvedGoals
   let mut left := []
   for (g, i) in gs.zipIdx do
     setGoals [g]
     if i == 0 then
-      evalTactic (← `(tactic| (first | exact optNone | (simp only [optForall]; decide) | (simp only [optForall]; simp only [extend, Nat.reduceLT, forall_const, Nat.reduceMul, a64_val]))))
-    else if i == 1 then
       evalTactic (← `(tactic| (first | exact True.intro | (simp only [roOk, List.drop_succ_cons, List.drop_zero, List.length_nil, List.length_cons, forall_const, reduceCtorEq, false_implies, Mm.get, implies_true, and_true, Nat.zero_add, Bool.true_eq_false]))))
     left := left ++ (← getUnsolvedGoals)
   setGoals left
-  evalTactic (← `(tactic| any_goals simp [-BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, hi_append, lo_append, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, extApp, setApp, shrApp, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+  evalTactic (← `(tactic| any_goals simp [-BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
 
 /-- Four bytes that are the digits of a sum, as one word. -/
 theorem le4_more (b0 b1 b2 b3 : Byte) (r : Nat) : b0.toNat + 256 * (b1.toNat + 256 * (b2.toNat + 256 * (b3.toNat + 256 * r))) =
@@ -840,16 +851,17 @@ where
       (mkApp2 (mkConst ``instHAdd [0]) (mkConst ``Nat) (mkConst ``instAddNat)) a b
     match i.getAppFnArgs with
     | (``BitVec.toNat, #[w, e]) =>
-      unless w.nat? == some 32 do return i
+      let some wn := w.nat? | return i
+      unless wn == 32 || wn == 64 do return i
       let (l, s) := (parseLin e).run {}
-      let p := polyOf l s.atoms.size
+      let p := polyOf l s.atoms.size wn
       let mut out : Option Expr := none
       for (a, k) in s.atoms.zip (p.extract 1 p.size) do
         if k != 1 then return i
-        let x := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 32) a
+        let x := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit wn) a
         out := some (match out with | some o => n2 o x | none => x)
       let some o := out | return i
-      if p[0]! == 0 then return o else if p[0]! < 2 ^ 31 then return n2 o (mkNatLit p[0]!) else return i
+      if p[0]! == 0 then return o else if p[0]! < 2 ^ (wn - 1) then return n2 o (mkNatLit p[0]!) else return i
     | (``HMod.hMod, #[_, _, _, _, a, _]) => return a
     | _ => return i
 
@@ -1038,11 +1050,11 @@ where
     let (v, o, l', hl?) ← match l.getAppFnArgs with
       | (``BitVec.extractLsb', #[w, o, k, v]) =>
         let some ow := o.nat? | return false
-        if w.nat? != some 32 || k.nat? != some 8 then return false
+        if (w.nat?.getD 0) < 32 || k.nat? != some 8 then return false
         pure (v, ow, l, none)
       | (``BitVec.setWidth, #[w, _, v]) =>
-        if w.nat? != some 32 then return false
-        let h := mkApp (mkConst ``byte_low) v
+        if (w.nat?.getD 0) < 32 then return false
+        let h := mkApp2 (mkConst ``byte_low) w v
         pure (v, 0, ← eqRhs h, some h)
       | _ => return false
     let mut d := 1; let mut x := m; let mut ks : List Nat := []
@@ -1050,9 +1062,10 @@ where
       let (``HDiv.hDiv, #[_, _, _, _, a, b]) := x.getAppFnArgs | break
       let some k := b.nat? | break
       d := d * k; x := a; ks := k :: ks
-    if d % 2 ^ o != 0 || o + 8 > 32 then return false
+    let some wd ← widthOf? v | return false
+    if d % 2 ^ o != 0 || o + 8 > wd then return false
     let d' := d / 2 ^ o
-    let claim ← mkEq (← mkAppM ``BitVec.toNat #[v]) (← mkAppM ``HMod.hMod #[← mkAppM ``HDiv.hDiv #[x, mkNatLit d'], mkNatLit 4294967296])
+    let claim ← mkEq (← mkAppM ``BitVec.toNat #[v]) (← mkAppM ``HMod.hMod #[← mkAppM ``HDiv.hDiv #[x, mkNatLit d'], mkNatLit (2 ^ wd)])
     let h? ← match (← get).words[claim]? with
       | some h? => pure h?
       | none =>
@@ -1062,7 +1075,7 @@ where
     let some h := h? | return false
     let lctx ← getLCtx
     if (← instantiateMVars h).hasAnyFVar (fun f => (lctx.find? f).isNone) then return false
-    let h ← mkAppM ``byte_of_word #[mkNatLit d', mkNatLit o, ← boolEqT (mkApp2 (mkConst ``Nat.beq) (mkNatLit d) (← mkAppM ``HMul.hMul #[mkNatLit d', ← mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit o]])), ← litLe (o + 8) 32, h]
+    let h ← mkAppM ``byte_of_word #[mkNatLit d', mkNatLit o, ← boolEqT (mkApp2 (mkConst ``Nat.beq) (mkNatLit d) (← mkAppM ``HMul.hMul #[mkNatLit d', ← mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit o]])), ← litLe (o + 8) wd, ← boolEqT (mkApp2 (mkConst ``Nat.beq) (mkNatLit (2 ^ wd)) (← mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit wd])), h]
     -- `m = x / d`
     let natTy := mkConst ``Nat
     let divE (a : Expr) (k : Nat) : MetaM Expr := mkAppM ``HDiv.hDiv #[a, mkNatLit k]
