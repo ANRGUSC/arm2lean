@@ -102,6 +102,59 @@ simproc_decl modFits ((_ % _ : Nat)) := fun e => do
   let lt ← mkAppM ``Nat.lt_of_le_of_lt #[h, ← mkExpectedTypeHint (← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit n, mkNatLit c])) (← mkAppM ``LT.lt #[mkNatLit n, b])]
   return .visit { expr := a, proof? := some (← mkAppM ``Nat.mod_eq_of_lt #[lt]) }
 
+theorem xor_narrow {w m : Nat} {t : BitVec w} {n : BitVec m} (h : t = n.setWidth w) (hm : m ≤ w) : t.toNat = n.toNat := by
+  rw [h, BitVec.toNat_setWidth_of_le hm]
+theorem xor_low {w m j : Nat} {t : BitVec w} {n : BitVec m} (h : t.setWidth j = n.setWidth j) (hm : m ≤ j) : t.toNat % 2 ^ j = n.toNat := by
+  rw [← BitVec.toNat_setWidth, h, BitVec.toNat_setWidth_of_le hm]
+partial def leaves (e : Expr) : Array Expr := match e.getAppFnArgs with
+  | (``HXor.hXor, #[_, _, _, _, a, b]) => leaves a ++ leaves b
+  | _ => #[e]
+/-- An exclusive or with sorted operands in the smallest width that holds them, the lowest `j` bits of it if given. -/
+def xorSorted (t : Expr) (w : Nat) (j? : Option Nat) : MetaM (Option (Nat × Expr)) := do
+  let ls := leaves t
+  if ls.size < 2 || ls.size > 8 then return none
+  let mut m := 1
+  let mut xs : Array (Expr × Nat) := #[]
+  for l in ls do
+    let (x, n) := match l.getAppFnArgs with
+      | (``BitVec.setWidth, #[n, _, x]) => match n.nat? with | some n => (x, n) | none => (l, w)
+      | _ => (l, w)
+    let x' := if n < w then x else l
+    let n' := if n < w then n else match wordLit? l with | some k => k.log2 + 1 | none => w
+    m := max m n'
+    xs := xs.push (x', if n < w then n else w)
+  if let some j := j? then m := min m j
+  let ys := xs.map fun (x, n) => if n == m then x else match wordLit? x with
+    | some k => litW m (k % 2 ^ m)
+    | none => match x.getAppFnArgs with
+      | (``BitVec.setWidth, #[n0, _, y]) => if n0.nat? == some m && m ≤ n then y else bvSet m n x
+      | _ => bvSet m n x
+  let ys := ys.qsort Expr.lt
+  let mut r := ys[0]!
+  for y in ys.extract 1 ys.size do r ← mkAppM ``HXor.hXor #[r, y]
+  return some (m, r)
+simproc_decl xorNat (BitVec.toNat _) := fun e => do
+  let_expr BitVec.toNat _ t := e | return .continue
+  unless t.isAppOfArity ``HXor.hXor 6 do return .continue
+  let some w ← widthOf? t | return .continue
+  let some (m, n) ← xorSorted t w none | return .continue
+  if n == t || m > w then return .continue
+  let some h ← wireEq? t (bvSet w m n) | return .continue
+  let new := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit m) n
+  return .visit { expr := new, proof? := some (mkExpectedPropHint (← mkAppM ``xor_narrow #[h, ← leDec m w]) (← mkEq e new)) }
+simproc_decl xorMod ((_ % _ : Nat)) := fun e => do
+  let_expr HMod.hMod _ _ _ _ a b := e | return .continue
+  let_expr BitVec.toNat _ t := a | return .continue
+  unless t.isAppOfArity ``HXor.hXor 6 do return .continue
+  let some w ← widthOf? t | return .continue
+  let some c := b.nat? | return .continue
+  let j := c.log2
+  unless c == 2 ^ j && 0 < j && j < w do return .continue
+  let some (m, n) ← xorSorted t w (some j) | return .continue
+  let some h ← wireEq? (bvSet j w t) (bvSet j m n) | return .continue
+  let new := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit m) n
+  return .visit { expr := new, proof? := some (mkExpectedPropHint (← mkAppM ``xor_low #[h, ← leDec m j]) (← mkEq e new)) }
+
 def natSimp : MetaM (Simp.Context × Simp.SimprocsArray) := do
   let some ext ← getSimpExtension? `bitvec_to_nat | throwError "bitvec_to_nat"
   let mut t ← ext.getTheorems
@@ -121,6 +174,8 @@ def natSimp : MetaM (Simp.Context × Simp.SimprocsArray) := do
   let own ← own.add ``modFits true
   let own ← own.add ``litFirst true
   let own ← own.add ``litFirstNat true
+  let own ← own.add ``xorNat false
+  let own ← own.add ``xorMod false
   return (ctx, #[own, ← Simp.getSimprocs])
 
 initialize registerTraceClass `a64.omega
