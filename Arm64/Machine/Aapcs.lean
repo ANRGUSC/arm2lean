@@ -227,15 +227,15 @@ def fill (n : Nat) (v old : Word) : Word := ((old >>> (8 * n)) <<< (8 * n)) ||| 
 
 /-- Slots in registers. Bits that belong to no argument stay as in `r`. -/
 def putRegs (ws : List Slot) (r : Reg → Word) : Reg → Word :=
-  ws.foldr (fun w r => if h : w.idx < 8 then upd r ⟨w.idx, by omega⟩ (fill w.bytes w.val (r ⟨w.idx, by omega⟩)) else r) r
+  ws.foldr (fun w q => if h : w.idx < 8 then upd q ⟨w.idx, by omega⟩ (fill w.bytes w.val (r ⟨w.idx, by omega⟩)) else q) r
 
 /-- Address of a slot on the stack. -/
 def slotAddr (sp : Word) (k : Nat) : Word := sp + BitVec.ofNat 64 (8 * (k - 8))
 
-/-- Slots on the stack. -/
+/-- Slots on the stack. Bytes that belong to no argument stay as in `m`. -/
 def putStack (sp : Word) (ws : List Slot) (m : Mem) : Mem :=
-  ws.foldr (fun w m => if w.idx < 8 then m else
-    Mem.write m .x (slotAddr sp w.idx) (fill w.bytes w.val (m.read .x (slotAddr sp w.idx)))) m
+  ws.foldr (fun w q => if w.idx < 8 then q else
+    Mem.write q .x (slotAddr sp w.idx) (fill w.bytes w.val (m.read .x (slotAddr sp w.idx)))) m
 
 /-- The entry state with `r` and `m` where the convention says nothing. -/
 def entryState (img : Image) (g : Signature) (i : In) (l : Layout) (r : Reg → Word) (f : Flags) (m : Mem) : State where

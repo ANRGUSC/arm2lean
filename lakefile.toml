@@ -12,3 +12,9 @@ name = "Arm64"
 # The frozen contracts say `import CC2Lean`
 [[lean_lib]]
 name = "CC2Lean"
+
+# Runs the calls of the cohort in the model
+[[lean_exe]]
+name = "replay"
+root = "ReplayMain"
+supportInterpreter = true
