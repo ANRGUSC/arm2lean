@@ -1,6 +1,7 @@
 import Arm64.Prove.Values
 import Arm64.Prove.Start
 import Std.Data.HashMap
+import Std.Data.HashSet
 /-!
 The symbolic executor: a tactic that applies the rule of each instruction, keeps values in normal
 form, decides conditions with the facts in the context and splits the goal where it can't.
@@ -12,10 +13,15 @@ open Lean Meta Elab Tactic Arm64.Machine
 deriving instance ToExpr for Size
 deriving instance ToExpr for Cond
 deriving instance ToExpr for Sh
+deriving instance ToExpr for Ext
 deriving instance ToExpr for Opnd
 deriving instance ToExpr for Alu
+deriving instance ToExpr for Fill
+deriving instance ToExpr for Sel
+deriving instance ToExpr for Ld
 deriving instance ToExpr for Addr
 deriving instance ToExpr for Un
+deriving instance ToExpr for Flags
 deriving instance ToExpr for Instr
 
 structure Cx where
@@ -27,7 +33,6 @@ structure Cx where
 
 structure Site where
   i : Instr
-  len : Nat
   pf : Expr
 
 /-- What a step waits for: a condition to split on, or words to enumerate. -/
@@ -75,22 +80,18 @@ def decideChecked (p : Expr) : MetaM Expr := do
 def site (a : Nat) : X (Option Site) := do
   if let some s := (← get).sites[a]? then return some s
   let c ← read
-  let some (i, len) := instr c.image (BitVec.ofNat 32 a) | return none
-  let v ← mkAppM ``Prod.mk #[toExpr i, toExpr len]
+  let some i := instr c.image (BitVec.ofNat 64 a) | return none
   let lhs := mkApp2 (mkConst ``instr) c.imgE (wordLit a)
-  let p ← mkEq lhs (← mkAppM ``Option.some #[v])
+  let p ← mkEq lhs (← mkAppM ``Option.some #[toExpr i])
   let pf ← mkAuxLemma [] p (← decideK p)
-  let s := { i, len := len.toNat, pf := mkConst pf }
+  let s := { i, pf := mkConst pf }
   modify fun st => { st with sites := st.sites.insert a s }
   return some s
 
 /-! ### Structural evaluation -/
 
-def structural : NameSet := NameSet.empty
-  |>.insert ``oval |>.insert ``ocar |>.insert ``ldv |>.insert ``Alu.val |>.insert ``Alu.flags
-  |>.insert ``Sh.val |>.insert ``Sh.carry |>.insert ``Size.trunc |>.insert ``Size.sext |>.insert ``Un.val |>.insert ``mullv
-  |>.insert ``bfxVal |>.insert ``rdf |>.insert ``ael |>.insert ``mbase |>.insert ``mwb
-  |>.insert ``resR |>.insert ``extend
+def structural : NameSet := [``oval, ``aluv, ``aluf, ``ccf, ``Ld.val, ``Alu.val, ``Alu.flags, ``Sh.val, ``Ext.val, ``Sel.val, ``Size.trunc, ``bfv, ``ones,
+  ``unv, ``rev16Val, ``rev32Val, ``revVal, ``byte, ``wide, ``wide128, ``divv, ``czb, ``rdf, ``ael, ``lo, ``up, ``low, ``resR].foldl (·.insert ·) {}
 
 def finLit? (e : Expr) : MetaM (Option Nat) := do
   match (← getOfNatValue? e ``Fin) with
@@ -130,18 +131,12 @@ partial def byteAt (m : Expr) (j : Nat) : MetaM (Option Expr) := do
     let some o := natLit? o | return none
     let some n := szOf s | return none
     if o ≤ j && j < o + n then
-      return some (mkApp4 (mkConst ``BitVec.extractLsb') (mkNatLit 32) (mkNatLit (8 * (j - o))) (mkNatLit 8) v)
+      return some (mkApp4 (mkConst ``BitVec.extractLsb') (mkNatLit 64) (mkNatLit (8 * (j - o))) (mkNatLit 8) v)
     else byteAt m' j
   | _ => return none
 where
   szOf (s : Expr) : Option Nat := match s.constName? with
-    | some ``Size.b => some 1 | some ``Size.h => some 2 | some ``Size.w => some 4 | _ => none
-
-def bvApp (n w : Nat) (a : Expr) : Expr := mkApp3 (mkConst ``BitVec.setWidth) (mkNatLit w) (mkNatLit n) a
-def bvAppend (n k : Nat) (a b : Expr) : Expr :=
-  mkApp6 (mkConst ``HAppend.hAppend [0, 0, 0]) (mkApp (mkConst ``BitVec) (mkNatLit n)) (mkApp (mkConst ``BitVec) (mkNatLit k))
-    (mkApp (mkConst ``BitVec) (mkNatLit (n + k)))
-    (mkApp2 (mkConst ``BitVec.instHAppendHAddNat) (mkNatLit n) (mkNatLit k)) a b
+    | some ``Size.b => some 1 | some ``Size.h => some 2 | some ``Size.w => some 4 | some ``Size.x => some 8 | _ => none
 
 /-- Value of a load at a literal offset, equal by evaluation. -/
 partial def loadAt (sz : Expr) (off : Nat) (m : Expr) : MetaM (Option Expr) := do
@@ -167,10 +162,9 @@ where
     let lits := bs.map fun b => if b.isAppOfArity ``BitVec.ofNat 2 then natLit? b.appArg! else none
     if lits.all (·.isSome) then
       return some (wordLit (lits.foldr (fun b a => b.get! + 256 * a) 0))
-    match n with
-    | 1 => return some (bvApp 32 8 bs[0]!)
-    | 2 => return some (bvApp 32 16 (bvAppend 8 8 bs[1]! bs[0]!))
-    | _ => return some (bvAppend 24 8 (bvAppend 16 8 (bvAppend 8 8 bs[3]! bs[2]!) bs[1]!) bs[0]!)
+    let mut v := bs[n - 1]!
+    for k in [1:n] do v := bvAppend (8 * k) 8 v bs[n - 1 - k]!
+    return some (if n == 8 then v else bvSet 64 (8 * n) v)
 
 def markDone (e : Expr) : X Expr := do
   modify fun s => { s with done := s.done.insert ⟨e⟩ }; return e
@@ -187,7 +181,10 @@ partial def natEval (e : Expr) : Option Nat :=
   match e.getAppFnArgs with
   | (``HMul.hMul, #[_, _, _, _, a, b]) => return (← natEval a) * (← natEval b)
   | (``HAdd.hAdd, #[_, _, _, _, a, b]) => return (← natEval a) + (← natEval b)
+  | (``HSub.hSub, #[_, _, _, _, a, b]) => return (← natEval a) - (← natEval b)
+  | (``HPow.hPow, #[_, _, _, _, a, b]) => do let b ← natEval b; guard (b ≤ 128); return (← natEval a) ^ b
   | (``List.length, #[_, l]) => listLen? l
+  | (``Size.bytes, #[s]) => byteAt.szOf s
   | _ => none
 
 /-- Unfold the vocabulary of the rules down to operations on words. The result is equal by evaluation. -/
@@ -210,20 +207,13 @@ partial def ev (e : Expr) : X Expr := do
     let r ← whnfCore e
     if r == e then return e
     return ← ev r
-  if n == ``regs && args.size == 17 then
-    let some k ← finLit? args[16]! | throwError "register index {args[16]!}"
+  if n == ``regs && args.size == 34 then
+    let some k ← finLit? args[33]! | throwError "register index {args[33]!}"
     return ← markDone args[k]!
-  if n == ``gt && args.size == 3 then
-    let some k ← finLit? args[2]! | throwError "register index"
-    if k == 15 then
-      let some p := wordLit? args[1]! | throwError "pc"
-      return wordLit (p + 4)
-    return ← ev (mkApp args[0]! args[2]!)
-  if n == ``spv && args.size == 2 then
-    let some k ← finLit? args[0]! | throwError "register index"
-    if k == 13 then
-      return ← ev (← mkAppM ``HAnd.hAnd #[args[1]!, wordLit 0xFFFFFFFC])
-    return ← ev args[1]!
+  if n == ``gt && args.size == 2 then
+    let some k ← finLit? args[1]! | throwError "register index"
+    if k == 32 then return wordLit 0
+    return ← ev (mkApp args[0]! args[1]!)
   if n == ``Mm.load && args.size == 3 then
     let off ← ev args[1]!
     if let some o ← evalNat off |>.run then
@@ -246,7 +236,7 @@ partial def ev (e : Expr) : X Expr := do
     let r ← whnfCore r.headBeta
     if r == e' then return e'
     return ← ev r
-  if n == ``HMul.hMul || n == ``HAdd.hAdd then
+  if n == ``HMul.hMul || n == ``HAdd.hAdd || n == ``HSub.hSub || n == ``HPow.hPow then
     if args[0]!.isConstOf ``Nat then if let some k := natEval e then return mkNatLit k
   if arith.contains n then
     return mkAppN fn (← args.mapM fun a => do if a.isApp then ev a else pure a)
@@ -259,7 +249,7 @@ where
     |>.insert ``BitVec.toNat |>.insert ``BitVec.sdiv |>.insert ``BitVec.clz |>.insert ``BitVec.reverse |>.insert ``BitVec.ofBool
     |>.insert ``BitVec.getLsbD |>.insert ``subFlags |>.insert ``addFlags |>.insert ``logicFlags |>.insert ``sbcFlags
     |>.insert ``decide |>.insert ``LE.le |>.insert ``not |>.insert ``and |>.insert ``or |>.insert ``Eq |>.insert ``Bool.toNat
-    |>.insert ``BitVec.msb |>.insert ``BEq.beq |>.insert ``bne
+    |>.insert ``BitVec.msb |>.insert ``BEq.beq |>.insert ``bne |>.insert ``clsVal |>.insert ``BitVec.slt |>.insert ``BitVec.sle
   boolCond? (p : Expr) : X (Option Bool) := do
     -- `b = true` for a literal `b`
     let_expr Eq ty a b := p | return none
@@ -287,18 +277,12 @@ partial def evRegs (e : Expr) : X Expr := do
   match e.getAppFnArgs with
   | (``regs, _) => return e
   | (``upd, #[r, k, v]) => return mkApp3 (mkConst ``upd) (← evRegs r) k (← ev v)
-  | (``updl, #[r, c, off, is]) =>
-    match is.getAppFnArgs with
-    | (``List.nil, _) => evRegs r
-    | (``List.cons, #[_, i, is]) =>
-      let some o := natLit? off <|> natEval off | throwError "offset"
-      let v := mkApp3 (mkConst ``Mm.load) (mkConst ``Size.w) (mkNatLit o) c
-      evRegs (mkApp4 (mkConst ``updl) (mkApp3 (mkConst ``upd) r i v) c (mkNatLit (o + 4)) is)
-    | _ => throwError "register list"
+  | (``st, #[r, k, v]) =>
+    if (← finLit? k) == some 32 then evRegs r else evRegs (mkApp3 (mkConst ``upd) r k v)
   | (``awb, #[a, r, r']) =>
     match a.getAppFnArgs with
     | (``Addr.pre, #[rn, d]) | (``Addr.post, #[rn, d]) =>
-      evRegs (mkApp3 (mkConst ``upd) r' rn (mkApp2 (mkConst ``spv) rn (wAdd (mkApp r rn) d)))
+      evRegs (mkApp3 (mkConst ``upd) r' rn (wAdd (mkApp r rn) d))
     | _ => evRegs r'
   | (``ite, #[_, c, _, a, b]) =>
     match ← ev.boolCond? c with
@@ -347,74 +331,88 @@ partial def evC (e : Expr) : X Expr := do
 where
   evM (m : Expr) : X Expr := do
     match m.getAppFnArgs with
-    | (``Mm.wr, #[o, s, v, m0]) => return mkApp4 (mkConst ``Mm.wr) o s (← ev v) m0
-    | (``wrl, #[c, off, vs]) =>
-      let xs ← words vs
-      let some o := natLit? off <|> natEval off | throwError "offset"
-      let mut cur := c; let mut o := o
-      for x in xs do
-        cur := mkApp4 (mkConst ``Mm.wr) (mkNatLit o) (mkConst ``Size.w) (← ev x) cur; o := o + 4
-      return cur
+    | (``Mm.wr, #[o, s, v, m0]) =>
+      let raw := (natLit? o).isNone  -- the second store of STP; then the first one is raw too
+      let o := match natEval o with
+        | some k => mkNatLit k
+        | none => match o.getAppFnArgs with
+          | (``HAdd.hAdd, #[t1, t2, t3, i, a, b]) => match natEval b with
+            | some k => mkAppN o.getAppFn #[t1, t2, t3, i, a, mkNatLit k]
+            | none => o
+          | _ => o
+      let m0 ← if raw && m0.isAppOf ``Mm.wr then evM m0 else pure m0
+      return mkApp4 (mkConst ``Mm.wr) o s (← ev v) m0
     | _ => return m
-  words (vs : Expr) : MetaM (Array Expr) := do
-    match vs.getAppFnArgs with
-    | (``List.map, #[_, _, f, l]) => return (← listLits l).map fun x => mkApp f x
-    | _ => listLits vs
 
-/-- Simplify the value of the last store. -/
+/-- Simplify the values of the last stores. -/
 def normC (e : Expr) (k? : Option Nat) : X (Expr × Option Expr) := do
   let some k := k? | return (e, none)
   let xs ← listLits e
-  match xs[k]!.getAppFnArgs with
-  | (``Mm.wr, #[o, s, v, m0]) =>
+  -- the last two, for STP
+  let mut c := xs[k]!; let mut top := #[]
+  for _ in [0:2] do
+    if let (``Mm.wr, #[o, s, v, m0]) := c.getAppFnArgs then
+      top := top.push (o, s, v); c := m0
+  let mut cur := c; let mut pr : Option Expr := none
+  for (o, s, v) in top.reverse do
     let r ← sv v
     let v' ← markDone r.expr
-    let new ← mkListLit (mkConst ``Mm) (xs.set! k (mkApp4 (mkConst ``Mm.wr) o s v' m0)).toList
-    match r.proof? with
-    | none => return (new, none)
-    | some p =>
-      let f ← withLocalDeclD `v wordTy fun x => do
-        mkLambdaFVars #[x] (← mkListLit (mkConst ``Mm) (xs.set! k (mkApp4 (mkConst ``Mm.wr) o s x m0)).toList)
-      let h ← mkCongrArg f p
-      return (new, some (mkApp4 (mkConst ``eqHint) (← inferType e) e new h))
-  | _ => return (e, none)
+    let f := mkApp2 (mkConst ``Mm.wr) o s
+    pr ← match r.proof?, pr with
+      | none, none => pure none
+      | some p, none => pure (some (← mkCongrFun (← mkCongrArg f p) cur))
+      | p?, some q => do
+        let p ← match p? with | some p => pure p | none => mkEqRefl v'
+        pure (some (← mkCongr (← mkCongrArg f p) q))
+    cur := mkApp2 f v' cur
+  let new ← mkListLit (mkConst ``Mm) (xs.set! k cur).toList
+  let some p := pr | return (new, none)
+  let f ← withLocalDeclD `m (mkConst ``Mm) fun x => do mkLambdaFVars #[x] (← mkListLit (mkConst ``Mm) (xs.set! k x).toList)
+  let h ← mkCongrArg f p
+  return (new, some (mkApp4 (mkConst ``eqHint) (← inferType e) e new h))
 
-/-- Flags with evaluated values, and without the results that a later one covers. Equal by evaluation. -/
-def evFlags (e : Expr) : X Expr := do
-  let e1 ← ev e
-  match e1.getAppFnArgs with
-  | (``logicFlags, #[f, c, r]) => if f.isAppOfArity ``logicFlags 3 then return mkApp3 (mkConst ``logicFlags) f.getAppArgs[0]! c r else return e1
-  | _ => return e1
+/-- Flags with evaluated values. Equal by evaluation. -/
+def evFlags (e : Expr) : X Expr := ev e
 
-def normFlags (e : Expr) : X (Expr × Option Expr) := do
+partial def normFlags (e : Expr) : X (Expr × Option Expr) := do
   match e.getAppFnArgs with
   | (``ite, #[t, p, i, a, b]) =>
     if a == b then return (a, some (mkApp4 (mkConst ``ite_self [1]) t p i a))
-    return (e, none)
-  | (``logicFlags, #[f, c, r]) =>
+    let (a', ha) ← normFlags a; let (b', hb) ← normFlags b
+    if ha.isNone && hb.isNone then return (e, none)
+    let g := mkApp3 (mkConst ``ite [1]) t p i
+    let ha ← match ha with | some h => pure h | none => mkEqRefl a
+    let hb ← match hb with | some h => pure h | none => mkEqRefl b
+    return (mkApp2 g a' b', some (← mkCongr (← mkCongrArg g ha) hb))
+  | (``logicFlags, #[w, r]) =>
     let r' ← sv r
     if r'.proof?.isSome || r'.expr != r then
-      let g := mkApp2 (mkConst ``logicFlags) f c
+      let g := mkApp (mkConst ``logicFlags) w
       return (mkApp g r'.expr, some (← mkCongrArg g (← r'.getProof)))
     return (e, none)
-  | (``subFlags, #[a, b, _]) =>
+  | (``subFlags, #[w, a, b, _]) =>
+    let some wn := natLit? w | return (e, none)
     let ra ← sv a; let rb ← sv b
     if ra.proof?.isSome || rb.proof?.isSome then
-      let new := mkApp3 (mkConst ``subFlags) ra.expr rb.expr (wSub ra.expr rb.expr)
-      return (new, some (mkApp6 (mkConst ``subFlags_congr) a ra.expr b rb.expr (← ra.getProof) (← rb.getProof)))
+      let new := mkApp4 (mkConst ``subFlags) w ra.expr rb.expr (bSub wn ra.expr rb.expr)
+      return (new, some (mkApp7 (mkConst ``subFlags_congr) w a ra.expr b rb.expr (← ra.getProof) (← rb.getProof)))
     return (e, none)
-  | (``addFlags, #[a, b, c, _]) =>
+  | (``addFlags, #[w, a, b, c, _]) =>
+    let some wn := natLit? w | return (e, none)
     if c.isConstOf ``false then
-      if let some k := wordLit? b then
-        if k != 0 && k != 2 ^ 31 then
-          let b' := wordLit k; let nb := wNeg b'
-          let ne (n : Nat) : MetaM Expr := do decideK (← mkAppM ``Ne #[b', wordLit n])
-          let h := mkApp4 (mkConst ``addFlags_neg) a b' (← ne 0) (← ne (2 ^ 31))
-          let _ := nb
-          let nb' := wordLit (2 ^ 32 - k)
-          let mid := mkApp3 (mkConst ``subFlags) a nb (wSub a nb)
-          let new := mkApp3 (mkConst ``subFlags) a nb' (wSub a nb')
-          let h2 := mkApp6 (mkConst ``subFlags_congr) a a nb nb' (← mkEqRefl a) (← mkEqRefl nb')
+      let rb ← sv b
+      if let some k := wordLit? rb.expr then
+        if k != 0 && k != 2 ^ (wn - 1) then
+          let nb := bNeg wn b
+          let h0 ← decideK (← mkAppM ``Ne #[b, litW wn 0])
+          let h1 ← decideK (← mkAppM ``Ne #[mkApp2 (mkConst ``BitVec.toNat) w b, ← mkAppM ``HPow.hPow #[mkNatLit 2, ← mkAppM ``HSub.hSub #[w, mkNatLit 1]]])
+          let h := mkApp5 (mkConst ``addFlags_neg) w a b h0 h1
+          let nb' := litW wn (2 ^ wn - k)
+          let ra ← sv a
+          let mid := mkApp4 (mkConst ``subFlags) w a nb (bSub wn a nb)
+          let new := mkApp4 (mkConst ``subFlags) w ra.expr nb' (bSub wn ra.expr nb')
+          let hb ← mkExpectedTypeHint (← mkEqRefl nb') (← mkEq nb nb')
+          let h2 := mkApp7 (mkConst ``subFlags_congr) w a ra.expr nb nb' (← ra.getProof) hb
           return (new, some (mkApp6 (mkConst ``Eq.trans [1]) (mkConst ``Flags) e mid new h h2))
     return (e, none)
   | _ => return (e, none)
@@ -437,10 +435,10 @@ where
     return out
   flagVals (f : Expr) (out : Array Expr) : Array Expr :=
     match f.getAppFnArgs with
-    | (``logicFlags, #[f0, c, r]) => flagVals f0 ((out.push r).push c)
-    | (``subFlags, #[a, b, _]) => (out.push a).push b
-    | (``addFlags, #[a, b, c, _]) => ((out.push a).push b).push c
-    | (``sbcFlags, #[a, b, c, _]) => ((out.push a).push b).push c
+    | (``logicFlags, #[_, r]) => out.push r
+    | (``subFlags, #[_, a, b, _]) => (out.push a).push b
+    | (``addFlags, #[_, a, b, c, _]) => ((out.push a).push b).push c
+    | (``sbcFlags, #[_, a, b, c, _]) => ((out.push a).push b).push c
     | (``ite, #[_, _, _, a, b]) => flagVals a (flagVals b (out.push f))
     | _ => out
 
