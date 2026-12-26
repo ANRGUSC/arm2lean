@@ -468,9 +468,45 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   modify fun s => { s with nat := nat }
   g.assign h
 
+/-- Set by the first path that fails, so that the others stop. -/
+initialize pathFailed : IO.Ref Bool ← IO.mkRef false
+
+/-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
+partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
+  if (← getEnv).contains n then return
+  let some info := srcs.findSome? fun e => e.find? n | throwError "unknown constant {n}"
+  for c in info.getUsedConstantsAsSet do adopt srcs c
+  match info with
+  | .thmInfo v => addDecl (.thmDecl v)
+  | .defnInfo v => addDecl (.defnDecl v)
+  | _ => throwError "constant {n}"
+
+/-- Prove `g` in a thread of its own. The result is the action that waits for the proof and assigns `g`. The thread leaves out the
+kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. -/
+def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
+  let cx ← read; let es ← get
+  let mc ← readThe Meta.Context; let ms ← getThe Meta.State
+  let body (_ : Unit) : CoreM (Expr × Array Environment) := do
+    let run : MetaM (Expr × Array Environment) := do
+      let (_, es) ← ((isolated g act).run cx).run { es with envs := some #[] }
+      return (← instantiateMVars (mkMVar g), (es.envs.getD #[]).push (← getEnv))
+    try withOptions (fun o => o.setBool `debug.skipKernelTC true) (run.run' mc ms)
+    catch ex => pathFailed.set true; throw ex
+  let f ← Core.wrapAsync body none
+  let t ← EIO.asTask (f ())
+  return do
+    let (h, envs) ← match ← IO.wait t with
+      | .ok r => pure r
+      | .error e => throw e
+    match (← get).envs with
+    | some es => modify fun s => { s with envs := some (es ++ envs) }
+    | none => for c in h.getUsedConstants do adopt envs c
+    g.assign h
+
 /-- Run all paths, and `finish` each goal at the return address. After a split, each path is a theorem of its own. -/
 partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   if (← get).steps > (← read).maxSteps then throwError "step limit"
+  if ← pathFailed.get then throwError "another path failed"
   let ty := (← instantiateMVars (← g.getType)).consumeMData
   match wp? ty with
   | none => finish g
@@ -511,10 +547,16 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
             pure new
     if let #[g] := new then runAll finish g
-    else for g in new do isolated g (runAll finish)
+    else
+      -- the processor has a second core
+      let joins ← new.pop.mapM fun g => forked g (runAll finish)
+      if let some g := new.back? then isolated g (runAll finish)
+      for j in joins do j
 
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
+  startEnv.set (some (← getEnv))
+  pathFailed.set false
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
