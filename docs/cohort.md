@@ -29,7 +29,9 @@ ELF, and the run stops if a rebuilt ELF differs.
    instruction list, so C is built with `-mgeneral-regs-only` and Rust for `aarch64-unknown-none-softfloat`.
 2. **Import** (`tools/cohort/importer.py`). Follows the code of the final ELF from its entry through branches, calls, jump tables,
    address constants and pointers in data. An indirect call can go to every function whose address is taken in reached code or data.
-   Refused are an instruction outside the frozen list, an indirect jump without a resolved table, and a missing symbol that reached code uses.
+   An indirect jump without a table counts as a tail call and can go to the same functions. It is refused if its address was computed, or if
+   reached code or data holds an address inside a function, as a computed goto does. Also refused are an instruction outside the frozen list and
+   a missing symbol that reached code uses.
 3. **Byte check** (`tools/cohort/check_image.py`). Reads the ELF and the Lean text again with no code from the importer.
 4. **Replay** (`ReplayMain.lean`, `tools/cohort/calls.py`). Each frozen input becomes a call at seeded addresses of any alignment, with random
    values in all registers and flags that the standard leaves open, also above small arguments. Unicorn and the Lean model must agree on the
@@ -62,7 +64,8 @@ the model matches the processor. The model was compared with an emulator here, n
 - **Stack:** every claim assumes 8192 bytes of free stack below SP. The number is part of the signature.
 - **Small results:** the bits of x0 above the result are unspecified, as AAPCS64 says.
 - **x18:** a function may change it. On systems that reserve x18, build with `-ffixed-x18`.
-- **Exclusive monitor:** a function may leave it open. The standard says nothing about it.
+- **Exclusive monitor:** a function may leave it open. The standard says nothing about it. In the model a store-exclusive with a matching monitor
+  always succeeds. Hardware may let it fail without a cause, so a proof says nothing about such a failure.
 - **Empty regions:** a pointer to a region of length 0 is assumed to be non-null, like any other.
 - **Read-only regions:** a function may write to one if it restores the bytes before it returns.
 - **Structs passed by value and floating point arguments** can't be stated in a signature.

@@ -165,6 +165,8 @@ class Image:
         if s[3] & 1 and self.kind(v) == 'x':
             if v in self.funcs:
                 self.taken.setdefault(v, why)
+            else:
+                self.labels.setdefault(v, why)
             return
         r = self.extent(v)
         if r not in self.data:
@@ -176,6 +178,7 @@ class Image:
         self.insn, self.succ, self.calls = {}, collections.defaultdict(set), collections.defaultdict(set)
         self.data, self.tables, self.taken, self.indirect, self.reached = set(), {}, {}, set(), set()
         self.returns, self.missing, self.owner, self.noreturn, self.states, self.todo = set(), {}, {}, {}, {}, []
+        self.labels, self.bases = {}, set()  # addresses inside functions that reached code or data holds, and those that only jump tables add to
         self.enter(self.entry)
         while True:
             if not self.todo and self.indirect:
@@ -190,6 +193,12 @@ class Image:
             self.visit(self.todo.pop())
         if self.missing:
             raise Refused('missing symbol', f'one of {", ".join(self.names[ABSENT])} is used at {next(iter(self.missing))}')
+        # An indirect branch without a table is a tail call to a function. If an address inside a function is around, as
+        # with a computed goto, the branch could go there, and that code would be missing from the image.
+        inside = sorted(set(self.labels) - self.bases)
+        tail = sorted(p for p in self.indirect if self.insn[p] >> 21 & 15 == 0)
+        if inside and tail:
+            raise Refused('unresolved indirect jump', f'{tail[0]:#x} could go to {inside[0]:#x}, which {self.labels[inside[0]]} holds')
         return self
 
     def enter(self, f):
@@ -414,7 +423,7 @@ class Image:
         for k, t in enumerate(out):
             if t % 4 or self.kind(t) != 'x' or not self.owner[pc] <= t < self.owner[pc] + (self.funcs[self.owner[pc]] or 1 << 32):
                 raise Refused('jump table', f'entry {k} of the table at {tab:#x} leads to {t:#x}')
-        self.data.add((tab, tab + n * count)); self.tables[pc] = out
+        self.data.add((tab, tab + n * count)); self.tables[pc] = out; self.bases.add(base)
         return out
 
     def may_return(self, f, seen):
