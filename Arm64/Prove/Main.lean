@@ -468,8 +468,8 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   modify fun s => { s with nat := nat }
   g.assign h
 
-/-- Set by the first path that fails, so that the others stop. -/
-initialize pathFailed : IO.Ref Bool ← IO.mkRef false
+/-- The first error of a path, so that the others stop. -/
+initialize pathFailed : IO.Ref (Option Exception) ← IO.mkRef none
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
 partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
@@ -491,7 +491,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
       let (_, es) ← ((isolated g act).run cx).run { es with envs := some #[] }
       return (← instantiateMVars (mkMVar g), (es.envs.getD #[]).push (← getEnv))
     try withOptions (fun o => o.setBool `debug.skipKernelTC true) (run.run' mc ms)
-    catch ex => pathFailed.set true; throw ex
+    catch ex => pathFailed.modify (·.or (some ex)); throw ex
   let f ← Core.wrapAsync body none
   let t ← EIO.asTask (f ())
   return do
@@ -506,7 +506,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
 /-- Run all paths, and `finish` each goal at the return address. After a split, each path is a theorem of its own. -/
 partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   if (← get).steps > (← read).maxSteps then throwError "step limit"
-  if ← pathFailed.get then throwError "another path failed"
+  if let some ex ← pathFailed.get then throw ex
   let ty := (← instantiateMVars (← g.getType)).consumeMData
   match wp? ty with
   | none => finish g
@@ -556,7 +556,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  pathFailed.set false
+  pathFailed.set none
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -1546,7 +1546,28 @@ where
     match gs with
     | [g] => rwTake g
     | _ => return g
+  /-- Regions that were written out element by element, as regions again. -/
+  foldLists (g : MVarId) : MetaM MVarId := g.withContext do
+    let ty ← instantiateMVars (← g.getType)
+    if (ty.find? (·.isAppOfArity ``List.cons 3)).isNone then return g
+    let mut cur := ty
+    let mut pr : Option Expr := none
+    for (l, n, h) in (← knownLengths).toList do
+      if n == 0 || n > 64 then continue
+      let β := mkApp (mkConst ``BitVec) (mkNatLit 8)
+      let L ← mkListLit β ((List.range n).map fun i => mkApp4 (mkConst ``List.getD [0]) β l (mkNatLit i) (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 8) (mkNatLit 0)))
+      if (cur.find? (· == L)).isNone then continue
+      let F ← withLocalDeclD `x (← inferType l) fun x => mkLambdaFVars #[x] (cur.replace fun t => if t == L then some x else none)
+      let h ← mkExpectedTypeHint (← mkAppM ``list_lit #[← mkExpectedTypeHint h (← mkEq (← mkAppM ``List.length #[l]) (mkNatLit n))]) (← mkEq l L)
+      let new := (mkApp F l).headBeta
+      let h := mkExpectedPropHint (← mkCongrArg F (← mkEqSymm h)) (← mkEq cur new)
+      pr := some (← match pr with | some p => mkEqTrans p h | none => pure h)
+      cur := new
+    match pr with
+    | none => return g
+    | some h => g.replaceTargetEq cur h
   solveMout (g : MVarId) (depth : Nat) : X Unit := do
+    let g ← foldLists g
     let some (_, a, rhs) := (← instantiateMVars (← g.getType)).eq? | throwError "region"
     let m := a.appArg!
     let known ← g.withContext knownLengths
@@ -1568,7 +1589,7 @@ where
       for k in [0:(byteAt.szOf s).getD 0] do
         unless offs.contains (o + k) do offs := offs.push (o + k)
       c := c'
-    let mut gr ← rwSplice g2
+    let mut gr := g2
     -- the offsets as intervals
     let mut outside : Array (Nat × Nat × FVarId) := #[]
     let mut runs : Array (Nat × Nat) := #[]
@@ -1617,6 +1638,7 @@ where
         s1.mvarId.assign (mkApp (mkAppN (mkConst ``all_use) #[F, mkNatLit a, mkNatLit b, all, mkFVar j, mkFVar s1.fvarId]) (mkFVar hj))
       gr := s2.mvarId
       outside := outside.push (a, b, s2.fvarId)
+    gr ← rwSplice gr
     let mut c2 := m
     while c2.isAppOfArity ``Mm.wr 4 do
       let #[o, s, v, c'] := c2.getAppArgs | break
