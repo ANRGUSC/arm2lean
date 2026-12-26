@@ -15,3 +15,9 @@ __attribute__((noinline)) static uint32_t bigger(uint32_t a, uint32_t b) { retur
 uint32_t max4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return bigger(bigger(a, b), bigger(c, d)); }
 /* an array on the stack */
 void reverse4(uint32_t *p) { volatile uint32_t t[4]; for (int i = 0; i < 4; i++) t[i] = p[i]; for (int i = 0; i < 4; i++) p[i] = t[3 - i]; }
+/* exclusive and release accesses: take the lock at p[0] if it is free, then count in p[1] */
+uint32_t try_lock(uint8_t *p) {
+    if (__atomic_exchange_n(&p[0], 1, __ATOMIC_ACQUIRE)) return 0;
+    __atomic_store_n(&p[1], p[1] + 1, __ATOMIC_RELEASE);
+    return 1;
+}

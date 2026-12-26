@@ -25,7 +25,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 15 example functions
+python3 examples/functions/run.py                    # all 16 example functions
 ```
 
 ## How it works
@@ -49,7 +49,9 @@ python3 examples/functions/run.py                    # all 15 example functions
 7. `Wire.lean`: results that only move bits around (bit fields, byte swaps, rotations, joined loads and stores) have one normal form, a list of
    fields. Two such terms are compared bit by bit by evaluation.
 8. `Refute.lean`: `refute_contract` looks for an input at the edges of the parameter types on which the code violates the
-   contract and proves `¬ MeetsContract ..` by running it in the kernel. `refute_contract_with` takes a given input.
+   contract and proves `¬ MeetsContract ..` by running it in the kernel.
+9. `Chunks.lean`: `refute_contract_with` takes a given input. Every 250 steps the state is written out as numbers and a list of the bytes
+   written, and each piece is a lemma of its own, with every instruction decoded once. A run of 9,564 steps takes 2 minutes.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -87,5 +89,7 @@ inputs written by hand; like the contracts it is not in this repository.
 - A result that depends on more than 24 input bits through a table or a mix of sums and bit operations stays open.
 - Tables at an index that isn't bounded, for example by a first table, are not supported.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
-- No rule yet for `LDAR`, `LDXR`, `STXR` and their relatives, and no indirect call through a pointer that isn't known.
+- Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
+  size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.
+- No indirect call through a pointer that isn't known.
 - What the theorem assumes about hardware and callers is listed in [cohort.md](cohort.md#the-call-contract).

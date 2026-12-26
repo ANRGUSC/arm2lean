@@ -110,6 +110,7 @@ def cause(out):
         return 'no output'
     e = m.group(1)
     for pat, text in ((r'not solved', 'contract goal not solved'), (r'bound not proved', 'memory bound not proved'),
+                      (r'alignment not proved', 'alignment of an atomic access not proved'),
                       (r'table load', 'load from a table at an unknown index'), (r'no rule for \S*?(\w+) ', 'no rule for an instruction'),
                       (r'outside the segments', 'access that could not be placed'), (r'indirect jump|table index', 'jump to an unknown target'),
                       (r'unknown distance', 'store at an unknown distance'), (r'step limit|repeats', 'loop without an end in sight'),
