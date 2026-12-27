@@ -4,8 +4,9 @@
     lake build a64vec && python3 tests/machine/vectors.py [--write]
 
 Scorecard measure 1: a form counts as validated with at least 64 cases that agree, and without a disagreement. Each case has random registers
-and flags with edge values, and one instruction (store-exclusives also have the one before them). Compared are the kind of end, X0 to X30, SP, PC,
-NZCV and the whole data page. The rules for words that must be refused are written here again, not taken from the model.
+and flags with edge values, and one instruction (store-exclusives also have the one before them). Every case checks the kind of end. Normal completion also checks
+X0 to X30, SP, PC, NZCV and the whole data page. Access faults check only the kind of end. SVC and BRK also check X0 to X30, SP and NZCV,
+and compare the immediate with the instruction word, skipping PC and memory. All three kinds of comparison count toward the minimum. The rules for words that must be refused are written here again, not taken from the model.
 --write stores the counts in evidence/instruction-coverage.json; without it they are compared with that file."""
 import collections, json, pathlib, random, subprocess as sp, sys
 from unicorn import *

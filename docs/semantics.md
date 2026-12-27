@@ -33,7 +33,13 @@ The older `Machine/A64.lean` and `Arm2Lean/` are the smaller models of the first
 `lake build a64vec && python3 tests/machine/vectors.py` makes the cases with a fixed seed, runs them in the model and in Unicorn 2.1.4 (Cortex-A72), and compares the counts with
 `evidence/instruction-coverage.json`. It takes under a minute.
 
-- **Forms:** 281 of 281, each with 80 cases that agree on the kind of end, X0 to X30, SP, PC, NZCV and all of the data page: 22,480 cases, 0 disagreements. 824 of them end in an access fault.
+- **Forms:** All 281 forms passed 80 cases each, with no disagreements on the fields checked. The 22,480 cases break down as follows.
+  - In 21,496 normal completions the model and Unicorn agree on the kind of end, X0 to X30, SP, PC, NZCV and the entire data page.
+  - For 824 access faults the test compares only the kind of end. A paired access may complete in part before a fault.
+  - For 80 SVC and 80 BRK cases it compares the kind of end, X0 to X30, SP and NZCV. It skips PC and memory.
+
+  The script counts all three kinds of comparison toward its 64-case minimum per form. Passing this check does not establish 64 full-state comparisons per form.
+
 - **Decoder:** for 245,948 words the model accepts exactly those that belong to a form and aren't refused, by a second set of rules written in Python from the same knowledge of the manual.
 - **Whole functions:** the 50 development functions of the shared cohort, 200 runs each ([cohort.md](cohort.md)).
 
