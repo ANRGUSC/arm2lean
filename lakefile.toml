@@ -18,3 +18,14 @@ name = "CC2Lean"
 name = "replay"
 root = "ReplayMain"
 supportInterpreter = true
+
+# Judges compiled theorems in a process of its own
+[[lean_exe]]
+name = "checkproof"
+root = "CheckMain"
+supportInterpreter = true
+
+# Single instructions in the model, for the comparison with an emulator
+[[lean_exe]]
+name = "a64vec"
+root = "VectorsMain"
