@@ -21,3 +21,10 @@ uint32_t try_lock(uint8_t *p) {
     __atomic_store_n(&p[1], p[1] + 1, __ATOMIC_RELEASE);
     return 1;
 }
+/* a two-stage table: the first table gives the block of a character, the second its class in the block
+   (0 other, 1 digit, 2 letter, 3 white space) */
+static const uint8_t class_block[16] = {0, 8, 0, 0, 16, 0, 24, 32, 40, 48, 48, 56, 40, 48, 48, 56};
+static const uint8_t class_entry[64] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0};
+uint32_t char_class(uint32_t c) { return c < 128 ? class_entry[class_block[c >> 3] + (c & 7)] : 0; }
