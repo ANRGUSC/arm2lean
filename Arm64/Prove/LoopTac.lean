@@ -640,9 +640,9 @@ def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext 
         let some (new, h) ← grow? c i | throwError "the contents after an iteration: {c}"
         unless new == c' do throwError "the contents after an iteration: {new}, not {c'}"
         same := h :: same
-    let pf ← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf
-    checkK "end of an iteration" pf
-    g.assign pf
+    let whole ← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf
+    checkK "end of an iteration" whole
+    g.assign whole
   discard <| act.run #[]
 where
   prove (d : Expr) : Y Expr := do
