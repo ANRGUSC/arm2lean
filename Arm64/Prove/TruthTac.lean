@@ -748,7 +748,7 @@ def packedTable (imgE k : Expr) (len : Nat) : MetaM (Expr × Expr) := do
 
 /-- The equations of the nodes below `root` that linear arithmetic can use: what a node equals in terms of its
 arguments where that is not visible in the term, and the bound of a value read from a table. Tables are not entered. -/
-partial def nodeFacts (st : TSt) (root : Nat) : MetaM (Array Expr) := do
+partial def nodeFacts (st : TSt) (root : Nat) (written : Bool := false) : MetaM (Array Expr) := do
   let mut out := #[]
   let mut seen : Std.HashSet Nat := {}
   let mut todo := #[root]
@@ -771,7 +771,8 @@ partial def nodeFacts (st : TSt) (root : Nat) : MetaM (Array Expr) := do
           out := out.push (mkExpectedPropHint (mkApp3 (mkConst ``read_lt) m szE addr)
             (← mkAppM ``LT.lt #[n.e, mkNatLit (2 ^ (8 * (sizeBytes? sz).getD 8))]))
     | .cast h =>
-      out := out.push h
+      -- `written`: the equation about the term as it is written, not as the lemma states it (`truncate`, `zeroExtend`)
+      out := out.push (← if written then pure <| mkExpectedPropHint h (← mkEq n.e (ce 0)) else pure h)
       todo := todo.push n.args[0]!
     | .same =>
       out := out.push (mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e (ce 0)))
@@ -1261,7 +1262,7 @@ def numberStride (t : Expr) (least : Nat) : MetaM (Option (Nat × Nat × Expr)) 
     if g ≤ least then return none
     let mut base := #[]
     for at_ in st.atoms do base := base.push at_.h
-    let facts := base ++ (← modFree base (← nodeFacts st root))
+    let facts := base ++ (← modFree base (← nodeFacts st root (written := true)))
     let some h ← omegaFacts facts (← mkEq (← mkAppM ``HMod.hMod #[t, mkNatLit g]) (mkNatLit r)) | saved.restore; return none
     return some (g, r, h)
   catch _ =>
@@ -1429,7 +1430,7 @@ where
         let d ← mkAppM ``BitVec.toInt_eq_toNat_cond #[w]
         facts := (facts.push (← mkAppM ``eq_ite_pos #[d])).push (← mkAppM ``eq_ite_neg #[d])
         let (root, st) ← (rNat (← mkAppM ``BitVec.toNat #[w])).run { limit := 4096 }
-        facts := facts ++ (← nodeFacts st root)
+        facts := facts ++ (← nodeFacts st root (written := true))
         for at_ in st.atoms do facts := facts.push at_.h
       for h in cx.hyps do
         if let some (_, _, _, prf) ← wordFact h then facts := facts.push prf
@@ -1527,6 +1528,40 @@ partial def bNat (cx : BCx) (e : Expr) : MetaM (Option (Nat × Expr)) := do
       let some (v, hb) ← bNat cx b | return none
       return some (v, mkAppN (mkConst ``cond_val_ff) #[α, c, a, b, mkNatLit v, hc, hb])
     | none => return none
+  | (``List.foldl, _) =>
+    let one (e : Expr) : MetaM (Option (Nat × Expr)) := do
+      let some e' ← tStep? e | return none
+      let some (v, h) ← bNat cx e' | return none
+      return some (v, mkExpectedPropHint h (← mkEq e (mkNatLit v)))
+    -- a fold over many runs: its value at the lower bound of the argument, if no run starts between the bounds
+    let some (c, f) ← runsFold? e 256 | one e
+    let (lo, hi) ← termBounds c cx.hyps
+    let some (B, hB) := hi | return none
+    let (A, hA) := lo.getD (0, mkApp (mkConst ``Nat.zero_le) c)
+    let some k0 ← closedNat? f.k0 | return none
+    let boolT := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
+    -- the value after each stretch
+    let mut ks := #[k0]
+    for (C, _, _) in f.parts do
+      let step := mkAppN (mkConst ``runStep) #[f.α, f.lo, f.v, mkRawNatLit A]
+      match ← quickWhnf (mkApp4 (mkConst ``apart) f.α f.lo (mkRawNatLit A) (mkRawNatLit B) |> (mkApp · C)) with
+      | .ok r => unless r.isConstOf ``Bool.true do
+        a64Log fun _ => return s!"bounds: runs start between {A} and {B}"
+        return none
+      | .error _ => return none
+      ks := ks.push (← kernelNat (mkAppN (mkConst ``List.foldl [Level.zero, Level.zero]) #[mkConst ``Nat, f.α, step, mkRawNatLit ks.back!, C]))
+    let n := ks.back!
+    let ty (k : Nat) (L : Expr) : Expr := mkAppN (mkConst ``RunsBetw) #[f.α, f.lo, f.v, mkRawNatLit A, mkRawNatLit B, mkRawNatLit k, mkRawNatLit n, L]
+    let nil := mkApp (mkConst ``List.nil [Level.zero]) f.α
+    let mut h := mkExpectedPropHint (mkAppN (mkConst ``RunsBetw.nil) #[f.α, f.lo, f.v, mkRawNatLit A, mkRawNatLit B, mkRawNatLit n]) (ty n nil)
+    for i in (List.range f.parts.size).reverse do
+      let (C, R, W) := f.parts[i]!
+      let R := if i + 1 < f.parts.size then R else nil
+      let r := mkAppN (mkConst ``RunsBetw.more) #[f.α, f.lo, f.v, mkRawNatLit A, mkRawNatLit B, mkRawNatLit ks[i]!, mkRawNatLit ks[i + 1]!, mkRawNatLit n, C, R, boolT, h]
+      let r ← auxThm "runs between bounds" (ty ks[i]! W) r
+      h := r
+    let hAll := mkExpectedPropHint h (ty k0 f.L)
+    return some (n, mkExpectedPropHint (← mkEqTrans f.prf (mkApp3 hAll c hA hB)) (← mkEq e (mkNatLit n)))
   | _ =>
     let some e' ← tStep? e | return none
     let some (v, h) ← bNat cx e' | return none
@@ -1897,6 +1932,7 @@ def cutProve (P : Expr) (hyps : Array Expr) (narrow : Expr → MetaM (Option (Na
       let RN := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) R
       let rv ← vals RN
       unless rv == uv do
+        a64Log fun _ => return s!"cut: values {rv.toList.take 6} of a table, {uv.toList.take 6} of the contract"
         a64Log fun _ => return s!"cut: the value of a table is not the contract's number"
         continue
       -- the bound that the context has, else the largest value seen, rounded up
@@ -1919,7 +1955,8 @@ def cutProve (P : Expr) (hyps : Array Expr) (narrow : Expr → MetaM (Option (Na
       let lt ← mkAppM ``LT.lt #[RN, mkNatLit n]
       let some hE ← truthProve (mkApp2 (mkConst ``And) eq lt) hyps narrow (maxBits := 22) (blk := true) | throwError "cut: the values are not equal"
       let hE ← auxThm "cut: equal values" (mkApp2 (mkConst ``And) eq lt) hE
-      let r := mkAppN (mkConst ``cut_value) #[Q, R, u, nE, hE, hS]
+      let enc := mkApp (mkConst ``BitVec.ofNat) (mkNatLit 64)
+      let r := mkAppN (mkConst ``cut_value) #[wordTy, Q, enc, R, RN, u, nE, mkApp2 (mkConst ``word_ofNat_toNat) (mkNatLit 64) R, hE, hS]
       a64Log fun _ => return s!"cut: one number below {n}"
       return some (mkExpectedPropHint r P)
     throwError "cut: no value of a table equals the number"
