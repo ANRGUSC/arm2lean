@@ -1567,6 +1567,7 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
     unless (← foldedDefs.get).isEmpty do if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
+    if isStartData f then startRead.set true
     if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0
     if let some b := natLit? off then
       if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))

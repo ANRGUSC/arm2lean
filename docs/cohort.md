@@ -61,6 +61,8 @@ the model matches the processor. The model was compared with an emulator here, n
 
 - **Globals:** `MeetsContract` starts with the values of the ELF, so for an image with writable data it is about a first call.
   `MeetsContractAnyData` (`Arm64/Machine/AnyData.lean`) is the same claim for any contents of that data at entry.
+  `MeetsContractStartData` (`Arm64/Machine/StartData.lean`) is that claim with one more premise: every writable section of the ELF holds
+  its start value at entry ([proofs.md](proofs.md), "Start data").
 - **Stack:** every claim assumes 8192 bytes of free stack below SP. The number is part of the signature.
 - **Small results:** the bits of x0 above the result are unspecified, as AAPCS64 says.
 - **x18:** a function may change it. On systems that reserve x18, build with `-ffixed-x18`.

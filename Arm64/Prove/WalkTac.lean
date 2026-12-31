@@ -486,6 +486,8 @@ where
     let some (_, a, b) := d.eq? | return none
     for (a', b', h) in known do
       if a' == a && b' == b then return some h
+      if ← withReducibleAndInstances (isDefEq a' a <&&> isDefEq b' b) then return some h
+      a64Log fun _ => return s!"answer: have {← ppExpr a'}"
     return none
 
 end Arm64.Prove

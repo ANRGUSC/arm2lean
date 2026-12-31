@@ -66,7 +66,9 @@ def measure(fid, out):
 
 def write(res):
     c, n = collections.Counter(r['label'] for r in res.values()), len(functions())
-    total = {'functions': n, 'measured': len(res), 'measure4_unconditional': c['unconditional'], 'contradicted': c['contradicted'], 'labels': dict(c),
+    # scorecard v1.1 (2026-12-31): `start_data` is a class of its own beside `measure4_unconditional`. The two are never added up here.
+    total = {'functions': n, 'measured': len(res), 'measure4_unconditional': c['unconditional'], 'start_data': c['start-data'],
+             'contradicted': c['contradicted'], 'labels': dict(c),
              'conditional': c['conditional'], 'measure6_samples_accepted': 200 * c['unconditional'], 'samples': 200 * n,
              'causes': dict(collections.Counter(r['cause'] for r in res.values() if 'cause' in r).most_common())}
     text = json.dumps({'cohort': listing()['cohort'], 'side': side(), 'profile': PROFILE, 'manifest_sha256': sha(manifest()),
