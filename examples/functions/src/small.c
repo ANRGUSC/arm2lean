@@ -35,3 +35,5 @@ uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code
 uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }
 /* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
 void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }
+/* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
+uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
