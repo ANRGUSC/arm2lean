@@ -20,3 +20,15 @@ g_long_start g_long_start proved
 e_add e_add proved
 e_mark e_mark proved
 k_open_few k_open proved
+cube_few cube_few proved
+cube_long cube_long proved
+cube_start cube_start proved
+hash_few hash_few proved
+hash_long hash_long proved
+hash_start hash_start proved
+part_few part_few proved
+part_long part_long proved
+part_start part_start proved
+turn_few turn_few proved
+turn_long turn_long proved
+turn_start turn_start proved
