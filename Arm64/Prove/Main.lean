@@ -999,7 +999,9 @@ elab "a64_post" : tactic => do
     setGoals [g]
     -- about few input bits: evaluated as it stands, what the contract computes is not unfolded into one term
     let vs := (collectFVars {} (← instantiateMVars (← g.getType))).fvarIds
-    let ws ← g.withContext <| vs.mapM fun v => do return (tyWidth? (← whnfR (← v.getType))).getD 1000
+    -- the bits of a word that the facts leave open count, not its type
+    let small ← g.withContext smallBounds
+    let ws ← g.withContext <| vs.mapM fun v => do return min ((tyWidth? (← whnfR (← v.getType))).getD 1000) (small.getD (mkFVar v) 1000)
     let n := ws.foldl (· + ·) 0
     if n > 0 && n ≤ 24 then if ← byTruth g then continue
     let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
