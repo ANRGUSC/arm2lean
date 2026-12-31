@@ -39,11 +39,25 @@ def table(L, what):
     for k, x in sorted(own.items(), key=lambda x: -x[1])[:22]: print(f'{v0} {what} {k[0]:5} {k[1]:14} own {x/1e9:7.1f} s  with inner {inc[k]/1e9:7.1f} s  times {num[k]}')
     v = sorted(one['leaf'], reverse=True)
     if v: print(v0, what, 'leaves', len(v), 'seconds largest', [round(x / 1e9, 1) for x in v[:12]], 'median', round(statistics.median(v) / 1e9, 2))
+T0 = None; ch = []; subm = []; busy = []; leafs = []
+for l in f.read_text(errors='replace').split('\n'):
+    p = l.split('|')
+    if len(p) != 4: continue
+    if p[3] == '2': T0 = int(p[2]); ch = []; subm = []; leafs = []
+    if T0 is None: continue
+    s = round((int(p[2]) - T0) / 1e9, 1)
+    if p[1] == 'chain': ch.append((p[3], s))
+    if p[1] == 'submit': subm.append(s)
+    if p[1] == 'leaf' and p[3] == '0': leafs.append(s)
+print(v0, 'leaf ends', leafs)
+print(v0, 'submitted at', subm)
+print(v0, 'chain from to', [(a[1], b[1]) for a, b in zip(ch[::2], ch[1::2]) if b[1] - a[1] > 0.3])
 cur = []; k = 1
 for l in f.read_text(errors='replace').split('\n'):
     if l.startswith('done'): print(v0, 'steps splits omegas', l[5:]); continue
     p = l.split('|')
     if len(p) != 4: continue
+    if p[1] in ('chain', 'submit'): continue
     if p[3] == '2' or (p[1] == 'run' and p[3] == '1'):
         table(cur, f'run{k}'); k += bool(cur); cur = []
         if p[3] == '2': print(v0, p[1])

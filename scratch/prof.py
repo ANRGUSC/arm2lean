@@ -79,6 +79,9 @@ sub(M, 'match ← IO.wait t with', 'match ← timed "wait for path" (IO.wait t) 
 sub(M, '    let finish (g : MVarId) : X Unit := do\n', '    let finish (g : MVarId) : X Unit := timed "leaf" do\n')
 sub(M, 'let (_, st) ← if mode == .summaries', 'let (_, st) ← timed "run" <| if mode == .summaries')
 sub(M, '      a64Log fun _ => return s!"{note}, since', '      profEv s!"mark {note}" "2"\n      a64Log fun _ => return s!"{note}, since')
+sub(M, 'let act (env : Environment) : EIO Exception Environment := do', 'let act (env : Environment) : EIO Exception Environment := do\n    profEv "chain" "1"')
+sub(M, '      | .error e => throw (.error .missing (e.toMessageData opts))\n    return env', '      | .error e => throw (.error .missing (e.toMessageData opts))\n    profEv "chain" "0"\n    return env')
+sub(M, '  c.atomically do', '  profEv "submit" "3"\n  c.atomically do')
 sub(M, '    let ls ← loopStat.get\n', '''    if let some h ← profH.get then
       h.putStrLn s!"done {st.steps} {st.paths} {st.omegas}"; h.flush
     let ls ← loopStat.get
