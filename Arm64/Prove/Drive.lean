@@ -1768,8 +1768,31 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
       let some h ← omegaProve (← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)) | continue
       pure h
     let B := (List.range (n / sz.bytes)).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (e * sz.bytes + k))).toNat) 0
-    -- no news if the largest entry fills the width
-    if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
+    let allLe (cnt : Nat) (le : Expr → MetaM Expr) : Y Expr := do
+      let pB ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← le e)
+      let Q ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← mkEq (← le e) (mkConst ``true))
+      uptoParts Q cnt 1024 fun j0 m => do
+        let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
+        let hc ← auxThm "largest entry" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl
+        return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
+    -- no news if the largest entry fills the width: then a table of records may hold small values at the one place of a record that
+    -- the index reaches
+    if B + 1 ≥ 2 ^ (8 * sz.bytes) then
+      let some (g, r, hr) ← numberStride iN sz.bytes | continue
+      if r + sz.bytes > g || r ≥ n then continue
+      let cnt := (n - r + g - 1) / g
+      let len := g * (cnt - 1) + r + sz.bytes
+      let some (TE, hP) ← (try some <$> packedTable imgE kE len catch _ => pure none : MetaM _) | continue
+      let B := (List.range cnt).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (g * e + r + k))).toNat) 0
+      if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
+      let szB := mkApp (mkConst ``Size.bytes) szE
+      let hAll ← allLe cnt fun e => do
+        return mkApp2 (mkConst ``Nat.ble) (mkApp3 (mkConst ``rdP) TE (← mkAdd (← mkMul (mkRawNatLit g) e) (mkRawNatLit r)) szB) (mkNatLit B)
+      let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
+      let proof := mkAppN (mkConst ``packed_le_step) #[imgE, kE, mkRawNatLit len, TE, hP, szE, i, mkRawNatLit n, mkRawNatLit g, mkRawNatLit r, mkRawNatLit cnt,
+        mkNatLit B, hp, hr, boolRfl, boolRfl, hAll]
+      out := out.push (fact, mkExpectedPropHint proof fact)
+      continue
     -- the entries as one number, read by the kernel a stretch at a time: a read through the image would cost it
     -- thousands of steps, and it keeps the numbers of one check until the check ends
     let some (TE, hP) ← (try some <$> packedTable imgE kE n catch _ => pure none : MetaM _) | continue
@@ -1777,12 +1800,7 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
     let cnt := n / sz.bytes
     let le (e : Expr) : MetaM Expr := do
       return mkApp2 (mkConst ``Nat.ble) (mkApp3 (mkConst ``rdP) TE (← mkAppM ``HMul.hMul #[e, bytesE]) bytesE) (mkNatLit B)
-    let pB ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← le e)
-    let Q ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← mkEq (← le e) (mkConst ``true))
-    let hAll ← uptoParts Q cnt 1024 fun j0 m => do
-      let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
-      let hc ← auxThm "largest entry" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl
-      return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
+    let hAll ← allLe cnt le
     let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
     let hp' ← mkExpectedTypeHint hp (← mkAppM ``LT.lt #[iN, ← mkAppM ``HMul.hMul #[mkRawNatLit cnt, bytesE]])
     let proof := mkAppN (mkConst ``packed_le) #[imgE, kE, mkRawNatLit n, TE, hP, szE, i, mkRawNatLit cnt, mkNatLit B, boolRfl, hp', hs, hAll]
