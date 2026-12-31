@@ -84,14 +84,20 @@ where
     let (some n, some w) := (wordLit? x, ← widthOf? x) | uncut x
     return wordLit (if 2 * n < 2 ^ w then n else 2 ^ 64 - 2 ^ w + n)
 
-/-- Bounds on `i` from the condition `¬ a = b` to stay in the loop. -/
-def cellBounds (P i : Expr) : MetaM (Array Expr) := do
+/-- Bounds on `i` from the condition `¬ a = b` to stay in the loop. A counter of `n` bits that goes down starts at most at `2 ^ n - 1`: the number
+in the bound is taken from there, whatever sign a cut has left. -/
+def cellBounds (cells : Array Cell) (P i : Expr) : MetaM (Array Expr) := do
   let some p := P.not? | return #[]
   let some (_, a, b) := p.eq? | return #[]
   let (t, y) := if a.containsFVar i.fvarId! then (a, b) else (b, a)
   if y.containsFVar i.fvarId! then return #[]
   let some n ← widthOf? y | return #[]
   let some T := solveFor? (wSub (← uncut t) (upE n y)) i | return #[]
+  if cells.all fun c => 2 ^ 63 ≤ c.step then
+    let (l, s) := (parseLin T).run {}
+    let p := polyOf l s.atoms.size 64
+    let n := cells.foldl (fun n c => max n (8 * c.bytes)) 0
+    return #[leE (wordNat i) (wordNat (buildLin s.atoms (p.set! 0 (p[0]! % 2 ^ n)) 64))]
   return #[leE (wordNat i) (wordNat T)]
 
 /-- The number `c` for a bound `c - x` that is at most `c` by the facts. -/
@@ -146,7 +152,8 @@ def planCell (w : WPv) (h last len : Nat) : X (Option CellPlan) := do
         let some d := linConst? (wSub u2 u1) | throwError "a stored value that is not linear"
         unless s.isConstOf ``Size.b || s.isConstOf ``Size.w do throwError "size of a store"
         let start := linExpr (wSub u1 (wordLit d))
-        unless outer start do throwError "a stored value"
+        -- without its number, whether the counter meets its end is open in every trial run, and linear arithmetic can take minutes over that
+        if (wordLit? start).isNone then throwError "a counter that starts at an unknown value"
         out := out.push { seg, off := o, sz := s, bytes := (byteAt.szOf s).getD 0, start, step := d : Cell }
     if out.isEmpty then throwError "no store"
     let mut p : CellPlan := { steps, cells := out }
@@ -167,7 +174,7 @@ def planCell (w : WPv) (h last len : Nat) : X (Option CellPlan) := do
               steps.modify (·.set! k (some { width := v, by_ := d.by_ % 2 ^ v }))
           for c in cs do
             if c.containsFVar i.fvarId! then
-              for b in ← cellBounds c i do
+              for b in ← cellBounds p1.cells c i do
                 if outer b #[i] then
                   let b ← mkLambdaFVars #[i] b
                   unless (← cands.get).contains b do cands.modify (·.push b)

@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 27 example functions
+python3 examples/functions/run.py                    # all 28 example functions
 ```
 
 ## How it works
@@ -141,6 +141,16 @@ python3 examples/functions/run.py                    # all 27 example functions
    proved bounds lie on one side of the literal, an `if` is followed when its condition is decided or when both cases give the same value, a list is
    gone through one element at a time. This closes the goal for inputs beyond every range that a contract lists, without any table of inputs.
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
+12. `Cells.lean`, `LoopCell.lean`: a second shape for step 10, tried where that one finds no plan: loops that keep their counter in memory and
+   wait until it meets a value (`dim_lamp`). Each iteration stores once to the same literal place of a segment, a byte or a 32-bit word, and the stored
+   value is linear in the index. The state at the head is the contents before the loop with one such store on top. The bound comes from the
+   condition to stay in the loop, "the counter is not `y`", also where only the low bits are compared, with a number beside it where the facts
+   give one. The same induction proves that the counter meets `y`, so the loop ends. A loop has no summary of this shape if the bound is not kept (a step of 2, for
+   example), if there is a second store to the segment in an iteration, or if the end changes; `tests/fixtures/meters` has such loops. A counter whose value
+   before the loop is unknown (an input, or a byte that the contract leaves open) gets no summary either: the start has to be a literal, given
+   by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A count of at most 64 iterations is unrolled as before. When this shape
+   starts the run with summaries, the other loops with at most 64 iterations are unrolled there too, and if that run fails, a last run
+   unrolls as before, without this shape and without the rule for later loops, in the time that is left.
    `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and

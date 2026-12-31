@@ -446,6 +446,31 @@ end veil
         self.assertEqual(row['label'], 'unconditional', out)
         self.assertRegex(out, r'loops: 0 summaries')
 
+    def test_counters_that_miss_their_end(self):
+        """A loop that moves a counter in memory until it meets a value has a summary only if the counter gets there."""
+        sys.path.insert(0, str(ROOT / 'tests/fixtures/meters'))
+        import meters
+        for name, (*_, true) in meters.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                meters.write(pathlib.Path(t), name)
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/meters/{name}.elf',
+                                    '--signature', f'{t}/{name}.json', '--contract', f'{t}/{name}.lean', '--name', f'{name}.contract', '--out', f'{t}/out',
+                                    '--seconds', '60'], cwd=ROOT, capture_output=True, text=True)
+                last = r.stdout.strip().split('\n')[-1]
+                row = json.loads(last[:last.rindex('}') + 1])
+                self.assertEqual((r.returncode == 0, row['label']), (true, 'unconditional' if true else 'inconclusive'), r.stdout + r.stderr)
+
+    def test_few_notches_are_unrolled(self):
+        """`dim_lamp` has one summary. With at most 15 notches its loop is unrolled, as before there was a summary for it."""
+        sig, text = (EX / 'contracts/dim_lamp.json').read_text(), (EX / 'contracts/dim_lamp.lean').read_text()
+        few = text.replace('night.toNat < 255', 'night.toNat < 255 && 240 ≤ night.toNat').replace('[25]', '[250]')
+        self.assertNotEqual(few, text)
+        for contract, used in ((text, 1), (few, 0)):
+            with self.subTest(used):
+                row, out = self.run_tool(EX / 'elf/dim_lamp.elf', sig, contract, 'dim_lamp.contract')
+                self.assertEqual(row['label'], 'unconditional', out)
+                self.assertRegex(out, rf'loops: {used} summaries')
+
     def test_loops_in_a_row_after_start_data(self):
         """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
         run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
