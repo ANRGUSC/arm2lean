@@ -353,6 +353,113 @@ end g
         whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', texts(plain), re.S)
         self.assertEqual(check_image.check(texts(plain).replace(whole.group(0), f'-- No startData: {local}.\n'), plain), check_image.START)
 
+    def run_tool(self, elf, sig, contract, name):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            (t / 's.json').write_text(sig)
+            (t / 'c.lean').write_text(contract)
+            r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+                                '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
+            last = r.stdout.strip().split('\n')[-1]
+            return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+
+    def test_order_of_the_attempts(self):
+        """Three functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
+        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved (label
+        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. `veil_peek` reads
+        the global and does not use it: the run that was put off proves the stronger claim, and that one gives the label. A wrong constant is not
+        proved in either order."""
+        sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [n], [p] => decide (n.toNat = p.length)
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions, o.regions with
+  | [_], [p], [p'] => p' == p.map (fun b => b ^^^ CONST)
+  | _, _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
+end veil
+"""
+        for name, const, want, put_off in (('veil', '0x33', ('start-data',), True), ('veil_reset', '0x55', ('unconditional',), False),
+                                           ('veil_peek', '0x66', ('unconditional',), True),
+                                           ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
+            with self.subTest(name=name, const=const):
+                row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')
+                self.assertIn(row['label'], want, out)
+                self.assertEqual(('upgrade_seconds' in row, core.PUT_OFF in out), (put_off, put_off), out)
+
+    def test_summaries_that_do_not_wait(self):
+        """A claim for any start data that needs loop summaries because a loop is too long to unroll, not because unrolling has failed: the summaries
+        follow in the same attempt, also when start data was read. The contracts say something about lengths only, so that no path fails before.
+        `veil` has one loop. In `veil_third` the rule for later loops stops the first run, and the third loop stops the run without that rule
+        (at least 4 bytes, and the third loop only for more: see order.c)."""
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | PRE
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.regions, o.regions with
+  | POST
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨WITNESS, by decide⟩
+end veil
+"""
+        region, count = '{"kind": "region", "mode": "inout"}', '{"kind": "u64"}'
+        one = ('[n], [p] => decide (n.toNat = p.length)', "[p], [p'] => decide (p'.length = p.length)", '⟨[2], [[1, 2]]⟩')
+        three = ('[n, m], [p, q] => decide (4 ≤ n.toNat ∧ n.toNat ≤ 48) && decide (n.toNat = p.length) && decide (m.toNat = q.length)',
+                 "[p, q], [p', q'] => decide (p'.length = p.length) && decide (q'.length = q.length)", '⟨[4, 1], [[1, 2, 3, 4], [2]]⟩')
+        for name, params, parts in (('veil', (region, count), one), ('veil_third', (region, count, region, count), three)):
+            sig = '{"params": [%s], "returns": "void"}' % ', '.join(params)
+            good = text
+            for k, v in zip(('PRE', 'POST', 'WITNESS'), parts):
+                good = good.replace(k, v)
+            wrong = good.replace("p'.length = p.length", "p'.length = p.length + 1")
+            self.assertNotEqual(good, wrong)
+            for contract, want in ((good, ('unconditional',)), (wrong, ('contradicted', 'inconclusive'))):
+                with self.subTest(name=name, good=contract is good):
+                    row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, contract, 'veil.contract')
+                    self.assertIn(row['label'], want, out)
+                    if contract is good:
+                        self.assertEqual((row['claim'], 'upgrade_seconds' in row, core.PUT_OFF in out), ('meets any data', False, False), out)
+
+    def test_loops_in_a_row(self):
+        """`relay_bytes` copies up to 48 bytes into a buffer and from there to its result. Unrolled, each length is a path with a second loop of
+        that length; the rule for later loops starts the summaries instead. A contract with another constant is refused."""
+        sig = (EX / 'contracts/relay_bytes.json').read_text()
+        text = (EX / 'contracts/relay_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, text, 'relay_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 2 summaries')
+        wrong = text.replace('0x0f', '0x1f')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, wrong, 'relay_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        # `spread_bytes` stores words in its second loop: the summaries are asked for in the same way, their run leaves the contract goal open
+        # as long as stored values wider than a byte are not covered there, and a third run unrolls as before the rule
+        row, out = self.run_tool(EX / 'elf/spread_bytes.elf', (EX / 'contracts/spread_bytes.json').read_text(),
+                                 (EX / 'contracts/spread_bytes.lean').read_text(), 'spread_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 0 summaries')
+
+    def test_loops_in_a_row_after_start_data(self):
+        """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
+        run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
+        data in the first attempt. A contract with another constant is refused."""
+        sig, text = (EX / 'contracts/note_bytes.json').read_text(), (EX / 'contracts/note_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, text, 'note_bytes.contract')
+        self.assertEqual((row['label'], row.get('claim')), ('unconditional', 'meets any data'), out)
+        self.assertNotIn('upgrade_seconds', row)
+        self.assertRegex(out, r'loops: 0 summaries, [1-9]')
+        wrong = text.replace('0x18', '0x19')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
         is wrong for one entry, and when the index can pass the end of the table."""

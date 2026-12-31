@@ -35,5 +35,25 @@ uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code
 uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }
 /* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
 void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }
+/* two loops in a row over one length of at most 48: the second reads what the first has left on the stack */
+void relay_bytes(uint8_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[48];
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = (uint8_t)(mid[i] ^ 0x0f);
+}
+/* the same with words in the second loop, up to 12: a summary of that loop does not reach the contract yet, so the proof unrolls after all */
+void spread_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[12];
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i];
+}
+/* two loops of that kind, up to 11 bytes, after a look at a global whose value is not used: true whatever the global holds, and proved by unrolling */
+uint8_t noted = 0x21;
+void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[11];
+    (void)*(volatile uint8_t *)&noted;
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)(from[i] ^ 0x18);
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i] | 0x100u;
+}
 /* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }

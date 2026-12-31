@@ -43,6 +43,24 @@ compares it with the section headers and the load segments, and no hand takes pa
 - Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
   whether it holds.
 
+**Order of the two claims.** The stronger claim comes first (`prove_contract_early`). If unrolling its loops (10.) fails and has read a byte of writable data as
+the call finds it, an unknown byte in that claim, its run with loop summaries waits. `MeetsContract` is tried next, then the small theorems for its label, and
+then the stronger claim once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt
+as `upgrade_seconds`. It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then
+`upgrade_seconds` is 0, and the stronger claim has failed without summaries and had no time with them. Unrolling is never put off: if the rule for later loops (10.) has stopped the
+first run, a second one unrolls without that rule before the summaries wait (`note_bytes`). A first attempt that reads no start data, or that needs no summaries, has the
+same runs as `prove_contract`.
+
+The summaries wait only where unrolling has failed. If the first run was stopped because a loop has a summary and no small bound on its iterations (10.), nothing
+has failed yet and the stronger claim needs its summaries in any case: they follow at once in the same attempt, as in `prove_contract`, and `MeetsContract` comes only if they
+fail (`veil_third`). In `veil_peek` unrolling does fail, at a goal about a short buffer, so its summaries wait.
+
+What this order costs: a stronger claim that reads start data, whose loops all have small bounds or literal counts, that unrolling doesn't prove and summaries do. Then a run of about
+the same length for `MeetsContract` comes first, so at most about half of the 285 s (300 s less the 15 s kept back) is left: a run with summaries of more than about 140 s, less when
+unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been `unconditional`; `upgrade_needs` above the time
+that was left shows such a row. If the attempt at `MeetsContract` fails, the stronger claim still gets its summaries in the time that is left; if it runs into the time limit, no time is
+left and neither claim is proved, also where the summaries would have proved the stronger one. No development function that was proved before is of this kind.
+
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
 initialisers. It has the kernel check the image, the contract and the proof again on top of the library alone, compares the type of the
@@ -59,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 24 example functions
+python3 examples/functions/run.py                    # all 27 example functions
 ```
 
 ## How it works
@@ -97,7 +115,11 @@ python3 examples/functions/run.py                    # all 24 example functions
    literal count, or summarised from 32 iterations on if the first run failed: counts of 300 or `512 << k` still ran into the time limit. If an address in the loop depends on an open condition, the path is split on that.
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
    last resort: loops are unrolled first. The proof starts again with summaries if that fails and the image has a loop of this shape, or as soon as a path comes back to a
-   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used. In
+   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path. A later loop whose count is a literal on each path counts too (`LoopLater.lean`): a path that
+   has unrolled a loop with a summary counts how often it comes to the head of each later loop, and when the bound of the loops before times these turns passes 64 and
+   the later loop has a summary as well, the proof starts again with summaries (two copies over one length are of this kind: `relay_bytes`). If that run fails
+   and this rule had asked for one, a third run unrolls as before this rule, in the time that is left (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries of the
+   run that gave the proof (0 if it unrolled) and the trial runs of all its runs. In
    the run with summaries, long proofs by linear arithmetic become lemmas of their own: the kernel can take forever to compare two copies of one.
 
 11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
