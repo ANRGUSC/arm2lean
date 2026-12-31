@@ -109,7 +109,7 @@ def omT {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] (stage : String) (ac
     sub(D, 'let h? ← match ← omegaProveIn p [] with', """let pp ← instantiateMVars p
   let mut hh : UInt64 := pp.hash
   for d in ← getLCtx do unless d.isImplementationDetail do hh := mixHash hh (← instantiateMVars d.type).hash
-  let st ← get
+  let st ← getThe ES
   let zone := s!"{if st.probing then "plan" else "path"}"
   let tq ← IO.monoMsNow
   let h? ← match ← omT s!"all{zone}" (omegaProveIn p []) with""")
