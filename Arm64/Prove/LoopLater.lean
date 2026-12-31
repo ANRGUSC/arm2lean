@@ -9,8 +9,9 @@ because no condition of the later loop is open.
 
 `laterDue` does: a path that has unrolled a loop with a summary counts how often it comes to the head of each later loop. Once the
 bounds of the loops before times these turns pass `unrollLimit`, and the later loop has a summary too, the run starts again with
-summaries, as it does for `summaryDue`. If that run fails, `a64_run` goes back to unrolling without this rule, so that nothing that was
-proved by unrolling is lost to it.
+summaries, as it does for `summaryDue`. If that run fails, `a64_run` goes back to unrolling without this rule, in the time that the
+other two have left. Where the run with summaries is put off (`prove_contract_early` after start data was read), unrolling without this
+rule comes at once, before anything is put off, because the later attempt has summaries only.
 -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine

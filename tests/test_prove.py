@@ -297,9 +297,10 @@ macro (priority := high) "decide" "+kernel" : tactic => `(tactic| exact trivial)
             return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
 
     def test_order_of_the_attempts(self):
-        """Two functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
+        """Three functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
         claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved (label
-        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. A wrong constant is not
+        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. `veil_peek` reads
+        the global and does not use it: the run that was put off proves the stronger claim, and that one gives the label. A wrong constant is not
         proved in either order."""
         sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
         text = """import CC2Lean
@@ -316,6 +317,7 @@ theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by dec
 end veil
 """
         for name, const, want, put_off in (('veil', '0x33', ('start-data',), True), ('veil_reset', '0x55', ('unconditional',), False),
+                                           ('veil_peek', '0x66', ('unconditional',), True),
                                            ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
             with self.subTest(name=name, const=const):
                 row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')
@@ -339,6 +341,21 @@ end veil
         row, out = self.run_tool(EX / 'elf/spread_bytes.elf', (EX / 'contracts/spread_bytes.json').read_text(),
                                  (EX / 'contracts/spread_bytes.lean').read_text(), 'spread_bytes.contract')
         self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 0 summaries')
+
+    def test_loops_in_a_row_after_start_data(self):
+        """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
+        run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
+        data in the first attempt. A contract with another constant is refused."""
+        sig, text = (EX / 'contracts/note_bytes.json').read_text(), (EX / 'contracts/note_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, text, 'note_bytes.contract')
+        self.assertEqual((row['label'], row.get('claim')), ('unconditional', 'meets any data'), out)
+        self.assertNotIn('upgrade_seconds', row)
+        self.assertRegex(out, r'loops: 0 summaries, [1-9]')
+        wrong = text.replace('0x18', '0x19')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
 
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it

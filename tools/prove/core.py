@@ -250,7 +250,7 @@ end {mod}
 
 
 EMPTY = 'proved, but no allowed input is known, so the theorem might be empty'
-# The end of the message of `prove_contract_early` (Arm64/Prove/Main.lean, `startNote`) when its first run failed after reading start data.
+# The end of the message of `prove_contract_early` (Arm64/Prove/Main.lean, `startNote`) when unrolling failed after reading start data.
 PUT_OFF = 'the run with loop summaries is left to a later attempt'
 
 
@@ -268,9 +268,10 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
     is tried first. Only if `MeetsContract`, which fixes them, is what could be proved, the theorem from the start data of the whole
     image is derived from it (`start_text`), with a witness that an input fits beside that data: `start-data`. Where that fails the
     label is `conditional`, and the row says why (`start`). `any_data` is the cause of the failed first attempt.
-    Order: if the first run of the first attempt reads start data and fails, its run with loop summaries is put off: the claim with the
-    start data comes next, then the summaries for the stronger claim with the time that is left (`upgrade_seconds`), unless that is less
-    than the same run took for the weaker claim (`upgrade_needs`).
+    Order: if the first attempt reads start data and unrolling its loops fails, its run with loop summaries is put off: the claim with the
+    start data comes next, with its small theorems, then the summaries for the stronger claim with the time that is left
+    (`upgrade_seconds`), unless that is less than the same run took for the weaker claim (`upgrade_needs`). So a stronger claim that needs
+    its summaries has about half of the time for them (docs/proofs.md).
     Returns the row, the messages and the file of the theorem."""
     row, log, end = {'seconds': 0, 'peak_mb': 0}, [], time.time() + seconds
     f = None
@@ -301,21 +302,10 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
             tactic = 'prove_contract_early' if name == 'meets_any' else 'prove_contract'
             was, had = row['seconds'], put_off
             t, why, o = attempt(name, theorem(mod, contract_mod, contract, 'meets', claim, tactic), end - time.time() - keep)
-            if put_off:
-                # The stronger claim once more, now with loop summaries: no run of the old order is left out. It is the route that the proof
-                # above took from the start of its own summaries on, for a stronger claim, so it needs at least that long: if less
-                # time is left it could only end at the limit, and it is not started.
-                m = re.search(r'the run with loop summaries started after (\d+) ms', o) if t else None
-                need = row['seconds'] - was - int(m.group(1)) / 1000 if m else 0
-                was = row['seconds']
-                if end - time.time() - keep >= need:
-                    t2, _, _ = attempt('meets_any', theorem(mod, contract_mod, contract, 'meets', 'MeetsContractAnyData', 'prove_contract_summaries'),
-                                       end - time.time() - keep)
-                    if t2:  # the stronger claim is the one to judge
-                        t, name = t2, 'meets_any'
-                row.update(upgrade_seconds=round(row['seconds'] - was, 1), upgrade_needs=round(need, 1))
             put_off = name == 'meets_any' and not t and PUT_OFF in o
             if t:
+                m = re.search(r'the run with loop summaries started after (\d+) ms', o) if had else None
+                need = row['seconds'] - was - int(m.group(1)) / 1000 if m else 0
                 # Only where `conditional` was the label before: `MeetsContract` proved about an image with writable data.
                 # Both small theorems are compiled before the judge runs, in the seconds kept back, and all is judged once.
                 s, w, more = None, None, {}
@@ -335,6 +325,19 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
                                                           NO_ROOM if 'is false' in o or 'no allowed input' in o else NO_WITNESS)
                 if not w:
                     w, _, _ = attempt('callable', callable_text(mod, contract_mod, contract, call), seconds)
+                if had and w:
+                    # The stronger claim once more, now with loop summaries. Its run without them is behind us (`prove_contract_early` unrolls
+                    # to the end before it puts them off). This is the route that the proof above took from the start of its own summaries
+                    # on, for a stronger claim, so it needs at least that long: if less time is left it could only end at the limit, and it
+                    # is not started. What the weaker claim needs for its label is compiled by now, so a run that takes all the time costs nothing.
+                    was = row['seconds']
+                    if end - time.time() - keep >= need:
+                        t2, _, _ = attempt('meets_any', theorem(mod, contract_mod, contract, 'meets', 'MeetsContractAnyData', 'prove_contract_summaries'),
+                                           end - time.time() - keep)
+                        w2 = w if t2 and not s else attempt('callable_any', callable_text(mod, contract_mod, contract, call), seconds)[0] if t2 else None
+                        if w2:  # the stronger claim is the one to judge
+                            t, name, s, w, more = t2, 'meets_any', None, w2, {}
+                    row.update(upgrade_seconds=round(row['seconds'] - was, 1), upgrade_needs=round(need, 1))
                 row['callable'] = w is not None
                 if not w:
                     return dict(row, label='inconclusive', cause=EMPTY), '\n'.join(log), f

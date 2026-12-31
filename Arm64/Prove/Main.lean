@@ -1937,7 +1937,7 @@ elab "a64_last" : tactic => withoutRecover do evalTactic (← `(tactic| (a64_pos
 inductive RunMode where
   /-- unroll first, summaries if that fails -/
   | all
-  /-- as `all`, but in the claim for any start data a failed first run that has read start data is the end: see `startNote` -/
+  /-- as `all`, but in the claim for any start data, once start data was read and unrolling has failed, that is the end: see `startNote` -/
   | early
   /-- summaries from the start -/
   | summaries
@@ -2025,8 +2025,9 @@ elab "a64_run_summaries" : tactic => a64Run .summaries
 
 /-- Proof of `MeetsContract image signature contract`, or of `MeetsContractAnyData ..`, without any input of its own. -/
 macro "prove_contract" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run))
-/-- `prove_contract` for a caller that will try the claim with the start data of the image next: for `MeetsContractAnyData`, a first run
-that has read start data and failed is not followed by the run with loop summaries. The message then ends with `startNote`. -/
+/-- `prove_contract` for a caller that will try the claim with the start data of the image next: for `MeetsContractAnyData`, when
+start data was read and unrolling has failed (also without the rule for later loops), the run with loop summaries does not follow. The
+message then ends with `startNote`. -/
 macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_early))
 /-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/
 macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_summaries))

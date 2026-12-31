@@ -41,12 +41,19 @@ compares it with the section headers and the load segments, and no hand takes pa
 - Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
   whether it holds.
 
-**Order of the two claims.** The stronger claim comes first. If its run without loop summaries (10.) has read a byte of writable data as the call
-finds it, an unknown byte in that claim, and fails, its run with summaries waits (`prove_contract_early`): `MeetsContract` is tried next, and then the stronger claim
-once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt as `upgrade_seconds`.
-It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then `upgrade_seconds` is 0, and
-the stronger claim has failed without summaries and had no time with them. A first attempt that reads no start data, or that
-needs no second run, goes as before: no run of the old order is left out, and only an attempt that has read start data changes its place.
+**Order of the two claims.** The stronger claim comes first (`prove_contract_early`). If unrolling its loops (10.) fails and has read a byte of writable data as
+the call finds it, an unknown byte in that claim, its run with loop summaries waits. `MeetsContract` is tried next, then the small theorems for its label, and
+then the stronger claim once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt
+as `upgrade_seconds`. It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then
+`upgrade_seconds` is 0, and the stronger claim has failed without summaries and had no time with them. Unrolling is never put off: if the rule for later loops (10.) has stopped the
+first run, a second one unrolls without that rule before the summaries wait (`note_bytes`). A first attempt that reads no start data, or that needs no summaries, has the
+same runs as `prove_contract`.
+
+What this order costs: a stronger claim that reads start data and is provable with summaries only. With the stronger claim first and all its runs in one attempt, that run could take what unrolling
+leaves of 285 s (300 s less the 15 s kept back). Now a run of about the same length for `MeetsContract` comes before it, so at most about half is left: a run with summaries of
+more than about 140 s, less when unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been
+`unconditional`; the function is still proved. `upgrade_needs` above the time that was left shows such a row. Among the development functions no row that was
+proved before is of this kind.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
@@ -64,7 +71,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 25 example functions
+python3 examples/functions/run.py                    # all 26 example functions
 ```
 
 ## How it works
@@ -105,7 +112,8 @@ python3 examples/functions/run.py                    # all 25 example functions
    loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path. A later loop whose count is a literal on each path counts too (`LoopLater.lean`): a path that
    has unrolled a loop with a summary counts how often it comes to the head of each later loop, and when the bound of the loops before times these turns passes 64 and
    the later loop has a summary as well, the proof starts again with summaries (two copies over one length are of this kind: `relay_bytes`). If that run fails
-   and nothing else had asked for it, a third run unrolls as before this rule (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+   and this rule had asked for one, a third run unrolls as before this rule, in the time that is left (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries of the
+   run that gave the proof (0 if it unrolled) and the trial runs of all its runs.
 
 11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
    without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is

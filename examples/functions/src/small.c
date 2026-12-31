@@ -47,3 +47,11 @@ void spread_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
     for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
     for (uint32_t i = 0; i < len; i++) to[i] = mid[i];
 }
+/* two loops of that kind, up to 11 bytes, after a look at a global whose value is not used: true whatever the global holds, and proved by unrolling */
+uint8_t noted = 0x21;
+void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[11];
+    (void)*(volatile uint8_t *)&noted;
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)(from[i] ^ 0x18);
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i] | 0x100u;
+}
