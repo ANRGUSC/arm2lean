@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 39 example functions
+python3 examples/functions/run.py                    # all 38 example functions
 ```
 
 ## How it works
@@ -171,7 +171,7 @@ python3 examples/functions/run.py                    # all 39 example functions
    `Rounds.lean` knows nothing of the machine.
    This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. Such a function
    is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, for 90 s or up to 5000 MB. If this fails too and the first one was cut off, it is tried like every other again, in the
-   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have no such limit and run as before. Examples: `first_digit` (by rounds), `first_used`, `halvings`, `low_ones` (same kind, proved without).
+   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have no such limit and run as before. EXAMPLES
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.

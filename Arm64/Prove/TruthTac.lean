@@ -124,6 +124,7 @@ theorem none_some {α : Type} (x : α) : (none = some x) = False := by simp
 
 mutual
 partial def rNat (e : Expr) : TM Nat := do
+  Core.checkInterrupted
   let e := e.consumeMData
   if let some i := (← get).cache[e]? then return i
   let i ← go e
@@ -308,6 +309,7 @@ where
     | _ => none
 
 partial def rProp (e : Expr) : TM Nat := do
+  Core.checkInterrupted
   let e := e.consumeMData
   if let some i := (← get).cache[e]? then return i
   let i ← go e
@@ -1144,6 +1146,7 @@ def bIte {β : Type} [BEq β] (cx : BCx) (α c inst a b : Expr) (decide? : BCx �
 mutual
 /-- A proposition that bounds decide: `(true, proof)` or `(false, proof of the negation)`. -/
 partial def bProp (cx : BCx) (p : Expr) : MetaM (Option (Bool × Expr)) := do
+  Core.checkInterrupted
   let p := p.consumeMData
   let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let bounds (t : Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
@@ -1200,6 +1203,7 @@ partial def bProp (cx : BCx) (p : Expr) : MetaM (Option (Bool × Expr)) := do
 /-- The value of a Boolean term that bounds of its numbers decide, with the proof of `e = value`. What the term is made of is
 unfolded a step at a time, so a contract is evaluated as it stands. -/
 partial def bBool (cx : BCx) (e : Expr) : MetaM (Option (Bool × Expr)) := do
+  Core.checkInterrupted
   let e := e.consumeMData
   if (← cx.fuel.get) == 0 then return none
   cx.fuel.modify (· - 1)
@@ -1268,6 +1272,7 @@ partial def bBool (cx : BCx) (e : Expr) : MetaM (Option (Bool × Expr)) := do
 
 /-- The number that a term is, by the same evaluation. -/
 partial def bNat (cx : BCx) (e : Expr) : MetaM (Option (Nat × Expr)) := do
+  Core.checkInterrupted
   let e := e.consumeMData
   if (← cx.fuel.get) == 0 then return none
   cx.fuel.modify (· - 1)

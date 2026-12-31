@@ -133,8 +133,9 @@ partial def unknowns (e : Expr) : Array Expr := Id.run do
     | _ => pure ()
   return out
 
-/-- `t = w.toNat` for a number `t` of the contract and a word `w`, by a closed theorem about one round. -/
-def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
+/-- `t = w.toNat` for a number `t` of the contract and a word `w`, by a closed theorem about one round. `all`: words that `t` speaks of as numbers
+are unknowns in it, whatever they are made of. -/
+def equalAs? (cx : Walk) (t w : Expr) (all : Bool) : MetaM (Option Expr) := do
   let some n ← width? w | return none
   let goal := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) t (numOf n w)
   let plain := (collectFVars {} t).fvarSet
@@ -146,7 +147,7 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
     hyps := hyps.push (← instantiateMVars (← inferType h), h)
     for y in (collectFVars {} v).fvarIds do seen := seen.insert y
   -- words that the contract speaks of as numbers become unknowns too, if nothing else is said about what they are made of
-  let us := unknowns t
+  let us := if all then unknowns t else #[]
   let sub (ys : Array Expr) (e : Expr) : Expr := e.replace fun a => match us.findIdx? (· == a) with | some i => some ys[i]! | none => none
   let (stmt, args) ← withLocalDeclsD (← us.mapM fun u => do let ty ← inferType u; return (`u, fun _ => pure ty)) fun ys => do
     let goal := sub ys goal
@@ -192,6 +193,12 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
   let some c := c.getAppFn.constName? | return none
   proved.modify (·.insert stmt (some c))
   return some (mkAppN (mkConst c) args)
+
+/-- `equalAs?` with unknowns, which later rounds can use again, or else with all that is known about these words (`x - x / 8` needs it). -/
+def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
+  if let some h ← equalAs? cx t w true then return some h
+  if (unknowns t).isEmpty then return none
+  equalAs? cx t w false
 
 /-- Numbers of a contract that may be the value of a word. -/
 def isNumber (e : Expr) : Bool :=

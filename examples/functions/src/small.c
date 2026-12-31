@@ -70,15 +70,8 @@ uint32_t first_used(const uint8_t *p) { uint32_t k = 0; while (!p[k]) k++; retur
 uint32_t halvings(uint32_t x) { uint32_t k = 0; while (x > 5) { x >>= 1; k++; } return k; }
 uint32_t low_ones(uint8_t x) { uint32_t k = 0; while (x & 1) { x >>= 1; k++; } return k; }
 
-/* rounds that only the precondition bounds. The next eight functions and their contracts in words were written by an author who had a general
+/* rounds that only the precondition bounds. The next seven functions and their contracts in words were written by an author who had a general
    description of the rule only; the last two are controls that need no such rule */
-/* Board game: redraw until the top three bits name a face of a die (0..5). */
-uint32_t dice_reroll(uint32_t seed)
-{
-    while ((seed >> 29) >= 6u)
-        seed = seed * 1664525u + 1013904223u;
-    return (seed >> 29) + 1u;
-}
 /* Tiling: cut the largest square off a w by h floor until a square is left. */
 uint32_t tile_square(uint32_t w, uint32_t h)
 {
