@@ -515,7 +515,10 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
   g.withContext <| checkK "a path" h
-  let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
+  let t0 ← IO.monoMsNow
+  let slow := (← IO.getEnv "A64KT").isSome
+  let h ← g.withContext <| withOptions (fun o => if slow then o.setBool `Elab.async false else o) <| mkAuxTheorem ty h (zetaDelta := true)
+  if slow then a64Log fun _ => return s!"{t0} theorem {(← IO.monoMsNow) - t0} ms"
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
   saved.restore
@@ -528,11 +531,19 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
 partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
+  let timed (act : CoreM Unit) : CoreM Unit := do
+    -- debugging: the kernel's time for each theorem, checked here and now
+    if (← IO.getEnv "A64KT").isNone then return ← act
+    let t0 ← IO.monoMsNow
+    withOptions (fun o => o.setBool `Elab.async false) act
+    let some log ← IO.getEnv "A64LOG" | return
+    let h ← IO.FS.Handle.mk log .append
+    h.putStrLn s!"{t0} adopted {(← IO.monoMsNow) - t0} ms {n}"
   if (← getEnv).contains n then return
   let some info := srcs.findSome? fun e => e.find? n | throwError "unknown constant {n}"
   for c in info.getUsedConstantsAsSet do adopt srcs c
   match info with
-  | .thmInfo v => addDecl (.thmDecl v)
+  | .thmInfo v => timed (addDecl (.thmDecl v))
   | .defnInfo v => addDecl (.defnDecl v)
   | _ => throwError "constant {n}"
 

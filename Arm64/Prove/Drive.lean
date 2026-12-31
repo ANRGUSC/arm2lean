@@ -1848,18 +1848,6 @@ def stepWP (g : MVarId) (w : WPv) : X (Option (Array MVarId)) := g.withContext d
     | .error e => IO.eprintln s!"KERNEL at {← ppExpr w.pc}: {← (e.toMessageData {}).toString}"
     let t1 ← IO.monoMsNow
     if t1 - t0 > 50 then IO.eprintln s!"kernel {t1 - t0} ms at {← ppExpr w.pc}"
-    if t1 - t0 > 1000 then
-      -- which part of the state costs it
-      let cost (what : String) (e : Expr) : MetaM Unit := do
-        let t0 ← IO.monoMsNow
-        let _ := Kernel.check (← getEnv) (← getLCtx) e |>.toOption
-        let r := match Kernel.check (← getEnv) (← getLCtx) e with | .ok _ => "ok" | .error _ => "error"
-        let t1 ← IO.monoMsNow
-        let size := (e.foldConsts 0 fun _ n => n + 1)
-        a64Log fun _ => return s!"part {t1 - t0} ms {r} {what} depth {e.approxDepth} constants {size}"
-      cost "registers" w.r; cost "flags" w.f; cost "memory" w.C; cost "post" w.Q
-      for x in w.r.getAppArgs, k in [0:33] do if x.isApp then cost s!"r{k}" x
-      for c in listElems w.C, k in [0:20] do cost s!"segment {k}" c
   g.assign pf
   return some new
 
