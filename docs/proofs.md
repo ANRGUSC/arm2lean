@@ -135,11 +135,14 @@ python3 examples/functions/run.py                    # all 28 example functions
    left out of such a goal: they follow from the image.
    Around it: a value read from a table is at most the table's largest entry (`packed_le`, in stretches of 1024 entries), which bounds the index
    into the next table; a table inside one piece of the image needs no enumeration to be in the image (`codeHas_tab`); the index of a long table is
-   bounded from the bounds of its parts, one lemma per operation (`numberUpper`), before any search; a fact about a shifted word
+   bounded from the bounds of its parts, one lemma per operation (`numberUpper`); a fact about a shifted word
    (`x >>> 16 ≤ 16`, `x >>> 14 = 0`) bounds the word; signed comparisons with a literal are read by the truth tables.
    A contract is also evaluated as it stands by bounds (`bProp`, `bBool`, `bNat`): comparisons of a number with literals are decided when its
    proved bounds lie on one side of the literal, an `if` is followed when its condition is decided or when both cases give the same value, a list is
    gone through one element at a time. This closes the goal for inputs beyond every range that a contract lists, without any table of inputs.
+   For a load the order is: linear arithmetic bounds the index; if not, a small input in the address is split into its values, or the facts exclude
+   the path; only if none of that helps is the step run again with the bounds from the parts of the index and from the entries of tables
+   (`tabLong`). A trial run of a loop does the same without a split: a second plan, unless a word from before the loop in that address is below 72.
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
 12. `Cells.lean`, `LoopCell.lean`: a second shape for step 10, tried where that one finds no plan: loops that keep their counter in memory and
    wait until it meets a value (`dim_lamp`). Each iteration stores once to the same literal place of a segment, a byte or a 32-bit word, and the stored

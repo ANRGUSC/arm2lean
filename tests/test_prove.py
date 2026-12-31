@@ -513,18 +513,21 @@ end veil
     def test_sorted_runs(self):
         """`tier_small` and `layer_weight` state their result by a sorted list of runs (both are examples and prove). A list with one wrong value, one start
         that is off by one, or a wrong result outside the list is refused; the list stays sorted each time, so it is the comparison with the table that refuses.
-        `valve_frame` has a true contract that the rule doesn't cover (docs/proofs.md, Limits): one entry for eight inputs, and bytes that also hold input bits."""
-        def run(name, folder, text, label='inconclusive'):
+        `valve_frame` has a true contract that the rule doesn't cover (docs/proofs.md, Limits): one entry for eight inputs, and bytes that also hold input bits.
+        The steps after that take longer than any limit, so the trace says why the rule for runs gave up."""
+        def run(name, folder, text, label='inconclusive', seconds='300'):
             with tempfile.TemporaryDirectory() as t:
                 c = pathlib.Path(t) / 'c.lean'
                 c.write_text(text)
                 elf = (EX / 'elf' if folder == EX else folder) / f'{name}.elf'
                 sig = (EX / 'contracts' if folder == EX else folder) / f'{name}.json'
                 r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', sig, '--contract', c,
-                                    '--name', f'{name}.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                                    '--name', f'{name}.contract', '--out', t, '--seconds', seconds], cwd=ROOT, capture_output=True, text=True,
+                                   env={**os.environ, 'A64LOG': f'{t}/log'})
                 last = r.stdout.strip().split('\n')[-1]
                 self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], label, r.stdout + r.stderr)
+                return (pathlib.Path(t) / 'log').read_text()
         # an input beyond the list is one that the search for counterexamples tries
         for name, what, old, new, label in [('tier_small', 'a value', '(18706, 6)', '(18706, 7)', 'inconclusive'),
                                             ('tier_small', 'a start', '(14291, 0)', '(14292, 0)', 'inconclusive'),
@@ -535,7 +538,42 @@ end veil
                 run(name, EX, good.replace(old, new), label)
         with self.subTest('valve_frame, not covered'):
             folder = ROOT / 'tests/fixtures/runs'
-            run('valve_frame', folder, (folder / 'valve_frame.lean').read_text())
+            log = run('valve_frame', folder, (folder / 'valve_frame.lean').read_text(), seconds='60')
+            self.assertIn('cut: no value of a table equals a number of the contract', log)
+            self.assertNotIn('cut: one number below', log)
+
+    def test_cases_come_before_the_bounds_of_tables(self):
+        """`trim` and `dwell` (tests/fixtures/tables/steps.c) read a small table at the square of a small input. Linear arithmetic finds no bound of
+        such an index, and the split into the values of the input settles it. The bounds from the entries of tables must not come first: with
+        them `trim` stayed open, and `dwell` took several times the memory. A wrong constant is refused."""
+        def text(name, args, post):
+            return f"""import CC2Lean
+open CC2Lean
+namespace {name}
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [{', '.join('_' for _ in args)}], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [{', '.join(args)}], [] => {''.join(f'let {a} := ({a}.truncate 32).toNat; ' for a in args)}o.ret.toNat == {post}
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[{', '.join('1' for _ in args)}], []⟩, by decide⟩
+end {name}
+"""
+        def run(name, args, post):
+            sig = json.dumps({'params': [{'kind': 'u32'} for _ in args], 'returns': 'u32'})
+            return self.run_tool(ROOT / f'tests/fixtures/tables/{name}.elf', sig, text(name, args, post), f'{name}.contract')
+        trim = 'if x < 45 then (y + 4294967296 - (9 * (x * x / 32) + 4) % 128 * 3) % 4294967296 else y'
+        with self.subTest('trim'):
+            row, out = run('trim', 'xy', trim)
+            self.assertEqual(row['label'], 'unconditional', out)
+        with self.subTest('trim, wrong for one input'):
+            row, out = run('trim', 'xy', trim.replace('* 3)', '* (if x = 44 then 2 else 3))'))
+            self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        with self.subTest('dwell'):
+            row, out = run('dwell', 'x', 'if x < 66 then (List.range ((3 * (x * x / 64) + 2) % 14)).foldl (fun r i => (r * 5 % 4294967296) ^^^ i) 1 else 0')
+            self.assertEqual(row['label'], 'unconditional', out)
+            self.assertLess(row['peak_mb'], 2600, out)
 
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
