@@ -8,8 +8,9 @@ contract allows, both with standard axioms only. The input is searched at the ed
 --witness '{"scalars": [1, 2], "regions": ["00ff"]}' (regions in hex). Without one the theorem might be empty and the label is not
 `unconditional`. If there is no proof but an input on which the code fails, the theorem is the negation and the label `contradicted`.
 Before the proof, a separate reader compares the bytes of the image with the ELF. If the image has writable data and the proof needs the
-start values in the ELF, the label is `conditional`. The label comes from CheckMain.lean, which reads the compiled theorem without the contract's
-syntax."""
+start values in the ELF, the theorem is stated from the start data of the whole image (every writable section) and the label is `start-data`
+(exit code 1: only `unconditional` gives 0); where that theorem doesn't follow, the label is `conditional`. The label comes from
+CheckMain.lean, which reads the compiled theorem without the contract's syntax."""
 import argparse, hashlib, json, pathlib, sys
 from .core import LIMIT_MB, LIMIT_S, Unprepared, decide, prepare, versions
 
