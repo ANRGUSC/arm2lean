@@ -182,13 +182,20 @@ def conclusion (g : MVarId) (ids : Array Ident) : X (Option MVarId) := g.withCon
       if d.type.isAppOf ``Held then g ← g.tryClear d.fvarId
   return some g
 
-/-- Work with a time limit in seconds, after which it is interrupted, in all its threads. -/
-def withBudget (secs : Nat) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
+/-- Resident memory of this process in MB, 0 where the system does not say. -/
+def residentMB : IO Nat := do
+  try
+    let s ← IO.FS.readFile "/proc/self/statm"
+    return (((s.splitOn " ")[1]?.bind (·.toNat?)).getD 0) * 4 / 1024
+  catch _ => return 0
+
+/-- Work with a limit in seconds and in memory, after which it is interrupted, in all its threads. -/
+def withBudget (secs mb : Nat) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
   let tk ← IO.CancelToken.new
   let over ← IO.mkRef false
   discard <| IO.asTask (prio := .dedicated) do
     for _ in [0:secs * 5] do
-      if ← over.get then return
+      if (← over.get) || mb < (← residentMB) then break
       IO.sleep 200
     unless ← over.get do tk.set
   let act' := withTheReader Core.Context (fun c => { c with cancelTk? := some tk }) act

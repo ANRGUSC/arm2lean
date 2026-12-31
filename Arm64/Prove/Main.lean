@@ -2097,8 +2097,11 @@ def roundsRun : TacticM Unit := do
 
 /-- Seconds that the way without rounds has first, for a function that the run by rounds may help. Every other function has no such limit. -/
 def oldWay : Nat := 40
+/-- The same for memory in MB: about half of what a proof may use. -/
+def oldWayMB : Nat := 3000
 
-/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, for `oldWay` seconds. If the run by rounds
+/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, for `oldWay` seconds and
+up to `oldWayMB`. If the run by rounds
 fails after that, it is tried like every other again, in the time that is left. -/
 def a64Go (mode : RunMode) : TacticM Unit := do
   let old : TacticM Unit := do
@@ -2106,7 +2109,7 @@ def a64Go (mode : RunMode) : TacticM Unit := do
     a64Run mode
   unless mode != .summaries && (← roundsMayHelp) do return ← old
   let saved ← saveState
-  let .error ex ← withBudget oldWay old | return
+  let .error ex ← withBudget oldWay oldWayMB old | return
   let why ← ex.toMessageData.toString
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
   saved.restore

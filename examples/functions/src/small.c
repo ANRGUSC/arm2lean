@@ -69,7 +69,8 @@ uint32_t first_digit(uint64_t *f) {
     f[0] = lo; f[1] = hi;
     return marks[digit];
 }
-/* two loops under a precondition that is recursive too, short enough to be unrolled: entries below v in a rising list of 5;
-   ones at the low end of a byte */
-uint32_t rank_in_5(const uint8_t *p, uint8_t v) { uint32_t k = 0; while (k < 5 && p[k] < v) k++; return k; }
+/* loops under a precondition that is recursive too, short enough to be unrolled: the first of 4 bytes that is not 0; how often x is halved until it is
+   at most 5; ones at the low end of a byte */
+uint32_t first_used(const uint8_t *p) { uint32_t k = 0; while (!p[k]) k++; return p[k]; }
+uint32_t halvings(uint32_t x) { uint32_t k = 0; while (x > 5) { x >>= 1; k++; } return k; }
 uint32_t low_ones(uint8_t x) { uint32_t k = 0; while (x & 1) { x >>= 1; k++; } return k; }
