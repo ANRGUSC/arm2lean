@@ -1,0 +1,200 @@
+import Arm64.Prove.LoopLater
+import Arm64.Prove.Rounds
+/-!
+The run by rounds: how the executor uses `Rounds.lean`.
+
+- At the head of a loop, each register and each stored value that was computed gets a name, a new word with the fact what it stands for (`Held`). The
+  values of a round are then written with the names of the round before, however many rounds came earlier.
+- The precondition stays as the contract states it. At each head it is evaluated as far as the path has come. If the contract bounds the number of
+  rounds, it becomes `False` one round later, and the path ends there.
+- A condition that only selects a value (a carry) stays open: nothing on the way depends on it.
+- At the return address the postcondition is evaluated the same way, and what is left of it is about the last round.
+
+It is a fallback for one kind of function: the precondition uses a recursive definition, and the image has a loop. See `a64Go` in `Main.lean`.
+-/
+namespace Arm64.Prove
+open Lean Meta Elab Tactic Arm64.Machine
+
+/-- Whether the run by rounds is on. The tactics at the end of a path look at it. -/
+initialize byRounds : IO.Ref Bool ← IO.mkRef false
+
+/-- A value that is only moved: bytes of the input put together or taken out. -/
+partial def onlyMoved (e : Expr) : Bool :=
+  if e.isFVar || (wordLit? e).isSome || e.isAppOf ``List.getD then true else
+  match e.getAppFnArgs with
+  | (``HAppend.hAppend, #[_, _, _, _, a, b]) => onlyMoved a && onlyMoved b
+  | (``BitVec.setWidth, #[_, _, a]) | (``BitVec.extractLsb', #[_, _, _, a]) => onlyMoved a
+  | _ => false
+
+/-- One unknown plus a number: counters and addresses, which the facts bound. -/
+def nearWord (e : Expr) : Bool :=
+  let (_, s) := (parseLin e).run {}
+  s.atoms.size ≤ 1 && s.atoms.all onlyMoved
+
+/-- Name what was computed, the smaller values first, so that a later one is written with the names of the earlier ones. -/
+def nameValues (g : MVarId) (w : WPv) : X (MVarId × WPv) := do
+  let bases := (collectFVars {} w.G).fvarSet
+  let mut g := g; let mut w := w
+  for _ in [0:40] do
+    let vals := (valuesOf w.r (mkConst ``Unit) w.C).filterMap fun v =>
+      -- a 32-bit value keeps its width
+      let v := match v.getAppFnArgs with | (``BitVec.setWidth, #[_, _, u]) => if (wordLit? u).isNone then u else v | _ => v
+      if v.isFVar || onlyMoved v || v.hasAnyFVar bases.contains || nearWord v then none else some v
+    let some v := vals.foldl (init := none) fun (m : Option Expr) v => match m with
+      | some u => if v.approxDepth < u.approxDepth then some v else m
+      | none => some v
+      | break
+    let ty ← instantiateMVars (← g.getType)
+    let g0 := g
+    let (g', w') ← g0.withContext do
+      let α ← inferType v
+      let new ← withLocalDeclD `n α fun x => do
+        withLocalDeclD `hn (mkApp (mkConst ``Held) (← mkEq x v)) fun h => do
+          mkForallFVars #[x, h] (ty.replace fun t => if t == v then some x else none)
+      let m ← mkFreshExprSyntheticOpaqueMVar new
+      g0.assign (mkApp2 m v (mkExpectedPropHint (← mkEqRefl v) (mkApp (mkConst ``Held) (← mkEq v v))))
+      let (_, g') ← m.mvarId!.introNP 2
+      let some w' := wp? (← instantiateMVars (← g'.getType)).consumeMData | throwError "state"
+      return (g', w')
+    g := g'; w := w'
+  return (g, w)
+
+/-- The definitions of a contract that are recursive. -/
+def recursive (defs : Array Name) : MetaM Bool := do
+  for n in defs do
+    if let some (.defnInfo d) := (← getEnv).find? n then
+      if d.value.getUsedConstants.any fun c => c matches .str _ "brecOn" | .str _ "rec" | .str _ "fix" then return true
+  return false
+
+/-- The simp set for contracts, without rules that open words. -/
+def roundSimp (ids : Array Ident) : X (Simp.Context × Simp.SimprocsArray) := do
+  if let some c := (← get).ctxs[`rounds]? then return c
+  let t ← `(tactic| simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le])
+  let r ← IO.mkRef none
+  let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``True)
+  discard <| (Elab.Tactic.run m.mvarId! do
+    let c ← Elab.Tactic.mkSimpContext t (eraseLocal := false)
+    r.set (some (c.ctx, c.simprocs))).run'
+  let some c ← r.get | throwError "simp context"
+  modify fun s => { s with ctxs := s.ctxs.insert `rounds c }
+  return c
+
+/-- What the evaluation of a contract needs, for the goal with the values `es`. -/
+def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
+  let cx ← read
+  let (simp, procs) ← roundSimp ids
+  let mut from_ := es
+  let mut own := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if ← isProp ty then
+      unless ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isAppOf ``Held || ty.isForall && !ty.isArrow do from_ := from_.push ty
+    else if let some n ← Rounds.width? d.toExpr then if n ≥ 32 then own := own.push d.toExpr
+  -- values of the image are read at indexes; the reads themselves are no numbers of a contract
+  let words ← Rounds.wordsIn from_ fun t => t.isAppOfArity ``Mem.read 3 && !t.appArg!.isApp
+  let words := words.filter fun t => (t.find? (·.isAppOf ``Mem.read)).isNone
+  return {
+    words := own ++ words, simp, procs
+    decide := fun c => do
+      match ← (((decideP c).run #[]).run cx).run' {} with
+      | (.yes h, _) => return some (true, h)
+      | (.no h, _) => return some (false, h)
+      | _ => return none
+    prove := fun p => do
+      let g ← mkFreshExprSyntheticOpaqueMVar p
+      let quick ← (do
+        let saved ← Meta.saveState
+        try
+          let (gs, _) ← Elab.runTactic g.mvarId! (← `(tactic| first | rfl | simp only [BitVec.toNat_xor, BitVec.toNat_and, BitVec.toNat_or, BitVec.toNat_mul, BitVec.toNat_add, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod, Nat.mul_comm, Nat.add_comm, Nat.xor_comm, Nat.and_comm, Nat.or_comm]))
+          if gs.isEmpty then return some (← instantiateMVars g)
+          saved.restore; return none
+        catch _ => saved.restore; return none : MetaM (Option Expr))
+      if quick.isSome then return quick
+      ((omegaProve p).run' #[] |>.run cx).run' {} }
+
+/-- Names of the definitions of the contract of a state. -/
+def contractIds (w : WPv) (ownDefs : Name → MetaM (Array Name)) : MetaM (Array Ident) := do
+  let c := w.Q.getAppArgs[2]!.constName!
+  let v ← getConstInfoDefn c
+  let mut defs := #[c]
+  for x in v.value.getUsedConstants do for n in ← ownDefs x do unless defs.contains n do defs := defs.push n
+  return defs.map fun n => mkIdent n
+
+/-- The precondition, evaluated as far as the path has come. `none`: it is false, and the goal is proved. -/
+def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.withContext do
+  let some d := (← getLCtx).findFromUserName? `hrounds | return g
+  let p := (← instantiateMVars d.type).appArg!
+  let cx ← walkFor (valuesOf w.r w.f w.C) ids
+  let (r, _) ← Rounds.evaluate cx p
+  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: premise of size {p.sizeWithoutSharing} now {r.expr.sizeWithoutSharing}"
+  if r.expr == p then return g
+  let h := mkApp4 (mkConst ``Held.step) p r.expr d.toExpr (← r.getProof)
+  if r.expr.isConstOf ``False then
+    g.assign (← mkFalseElim (← g.getType) (mkApp2 (mkConst ``Held.out) r.expr h))
+    return none
+  let (_, g') ← (← g.assert `hrounds (mkApp (mkConst ``Held) r.expr) h).intro1P
+  return some (← g'.tryClear d.fvarId)
+
+/-- At the head of a loop: names, then the premise. `none`: the path is impossible. -/
+def atHeadOf (g : MVarId) (w : WPv) (a : Nat) (ownDefs : Name → MetaM (Array Name)) : X (Option MVarId) := do
+  if (← head? a).isNone then return g
+  let n := (← get).arrivals.getD a 0
+  if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
+  modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
+  let (g, w) ← nameValues g w
+  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
+  premise g w (← contractIds w ownDefs)
+
+theorem word_cases {n : Nat} {P : BitVec n → Prop} (w : BitVec n) (h : ∀ x, P x) : P w := h w
+
+/-- The postcondition, evaluated. What is left is about words that are unknowns from here on, with the bounds of the small ones. -/
+def conclusion (g : MVarId) (ids : Array Ident) : X (Option MVarId) := g.withContext do
+  let p ← instantiateMVars (← g.getType)
+  let cx ← walkFor #[p] ids
+  let (r, used) ← Rounds.evaluate cx p
+  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: conclusion of size {p.sizeWithoutSharing} now {r.expr.sizeWithoutSharing}, {used.size} words"
+  if r.expr.isConstOf ``True then
+    g.assign (← mkOfEqTrue (← r.getProof)); return none
+  let mut g ← g.replaceTargetEq r.expr (← r.getProof)
+  for u in used.qsort fun a b => a.approxDepth > b.approxDepth do
+    if u.isFVar then continue
+    g ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      unless (ty.find? (· == u)).isSome do return g
+      let some n ← Rounds.width? u | return g
+      let bound ← (try numberUpper (Rounds.numOf n u) catch _ => pure none)
+      let bound := bound.filter fun (k, _) => k + 1 < 2 ^ (n / 2)
+      let le (x : Expr) (k : Nat) := leE (Rounds.numOf n x) (mkNatLit k)
+      let new ← withLocalDeclD `u (← inferType u) fun x => do
+        let ty := ty.replace fun t => if t == u then some x else none
+        mkForallFVars #[x] (← match bound with | some (k, _) => mkArrow (le x k) ty | none => pure ty)
+      let m ← mkFreshExprSyntheticOpaqueMVar new
+      g.assign (match bound with | some (k, h) => mkApp2 m u (mkExpectedPropHint h (le u k)) | none => mkApp m u)
+      return (← m.mvarId!.introNP (if bound.isSome then 2 else 1)).2
+  -- the facts of the path have done their work
+  let left ← g.withContext do return (collectFVars {} (← instantiateMVars (← g.getType))).fvarSet
+  for d in (← g.getDecl).lctx.decls.toList.reduceOption.reverse do
+    if d.isImplementationDetail then continue
+    if ← g.withContext (isProp d.type) then
+      if d.type.isAppOf ``Env.Ok then continue
+      unless d.type.hasAnyFVar left.contains do g ← g.tryClear d.fvarId
+      if d.type.isAppOf ``Held then g ← g.tryClear d.fvarId
+  return some g
+
+/-- Work with a time limit in seconds, after which it is interrupted, in all its threads. -/
+def withBudget (secs : Nat) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
+  let tk ← IO.CancelToken.new
+  let over ← IO.mkRef false
+  discard <| IO.asTask (prio := .dedicated) do
+    for _ in [0:secs * 5] do
+      if ← over.get then return
+      IO.sleep 200
+    unless ← over.get do tk.set
+  let act' := withTheReader Core.Context (fun c => { c with cancelTk? := some tk }) act
+  let r ← (fun c1 s1 c2 s2 c3 s3 c4 s4 => do
+    try act' c1 s1 c2 s2 c3 s3 c4 s4; return .ok () catch ex => return .error ex : TacticM (Except Exception Unit))
+  over.set true
+  return r
+
+end Arm64.Prove

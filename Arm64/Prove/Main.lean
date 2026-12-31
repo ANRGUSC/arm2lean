@@ -1,6 +1,7 @@
 import Arm64.Prove.Elems
 import Arm64.Prove.LoopTac
 import Arm64.Prove.LoopLater
+import Arm64.Prove.RoundsTac
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
 /-! The tactic `prove_contract` for goals `MeetsContract image signature contract`. -/
@@ -212,7 +213,7 @@ def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
   for d in ← getLCtx do
     if d.isImplementationDetail || !(← isProp d.type) then continue
     let t ← instantiateMVars d.type
-    if t.isAppOf ``Again then continue
+    if t.isAppOf ``Again || t.isAppOf ``Held then continue
     -- an equation of literals, which may settle a condition around it
     let settled := (t.find? fun e => e.isAppOfArity ``Eq 3 && (wordLit? e.appArg!).isSome && (wordLit? e.appFn!.appArg!).isSome).isSome
     unless settled || (t.find? isLit).isSome do continue
@@ -368,7 +369,7 @@ def refuteFacts (full : Bool := true) : Y (Option Expr) := do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
+    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isAppOf ``Held || t.isForall && !t.isArrow then continue
     if t.isConstOf ``False then return some d.toExpr
     facts := facts.insert t d.toExpr
     hyps := hyps.push d.toExpr
@@ -547,7 +548,8 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
       return (← instantiateMVars (mkMVar g), (es.envs.getD #[]).push (← getEnv))
     try withOptions (fun o => o.setBool `debug.skipKernelTC true) (run.run' mc ms)
     catch ex => cx.failed.modify (·.or (some ex)); throw ex
-  let f ← Core.wrapAsync body none
+  -- a run with a time budget (`withBudget`) stops its threads too
+  let f ← Core.wrapAsync body (← readThe Core.Context).cancelTk?
   let t ← EIO.asTask (f ())
   return do
     let (h, envs) ← match ← IO.wait t with
@@ -597,6 +599,13 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     -- after a loop with a summary that was unrolled, a later one turns again and again (`LoopLater.lean`)
     if let some a := wordLit? w.pc then
       if ← laterDue g w a then throwError "a loop with a summary, after one that was unrolled"
+    if (← get).rounds then
+      if let some a := wordLit? w.pc then
+        if (← get).atHead then modify fun s => { s with atHead := false } else
+          let some g ← atHeadOf g w a ownDefs | return
+          if (← head? a).isSome then
+            modify fun s => { s with atHead := true }
+            return ← runAll finish g
     -- the lemma about the instruction must outlive a failed step
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
@@ -658,10 +667,14 @@ partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit 
     for j in joins do j
 end
 
+/-- Forget what an earlier run has seen. -/
+def resetRun : TacticM Unit := do
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater; byRounds.set false
+
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater
+  resetRun; Rounds.proved.set {}
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -816,7 +829,7 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
+    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isAppOf ``Held || t.isForall && !t.isArrow then continue
     hyps := hyps.push d.toExpr
   let narrow := boundOf small
   if ty.isConstOf ``False then
@@ -1009,6 +1022,16 @@ elab "a64_post" : tactic => do
     left := left ++ (← getUnsolvedGoals)
   setGoals left
   let mut rest := []
+  if ← byRounds.get then
+    let imgE := qa[0]!
+    for g in ← getGoals do
+      let cx ← g.withContext do unsafe mkCx imgE
+      let ids ← contractIds w ownDefs
+      if let some g ← ((conclusion g ids).run cx).run' { rounds := true } then
+        a64Log fun _ => return s!"post goal {← ppGoal g}"
+        rest := rest ++ [g]
+    setGoals rest
+    return
   for g in ← getGoals do
     a64Log fun _ => return s!"post goal {← ppGoal g}"
     setGoals [g]
@@ -1954,6 +1977,8 @@ inductive RunMode where
   | early
   /-- summaries from the start -/
   | summaries
+  /-- by rounds (`Rounds.lean`), and nothing else -/
+  | rounds
   deriving BEq
 
 /-- The end of the message of `prove_contract_early` when it has put off the run with summaries. `tools/prove` reads it. -/
@@ -2005,6 +2030,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
     let unrollAll := restart "without loop summaries and without the rule for later loops"
     if mode == .summaries then withSummaries.set true
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
+     if mode == .rounds then ((runAll finish g).run cx).run { rounds := true } else
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
@@ -2038,18 +2064,74 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       IO.eprintln s!"steps {st.steps} splits {st.paths} omega {st.omegas} ms {t1 - t0}"
     replaceMainGoal []
 
+/-- Whether the run by rounds may help: the precondition of the contract uses a recursive definition, and the image has a loop. Then the bound on the
+rounds of the loop may be known to the contract only, stated round by round. -/
+def roundsMayHelp : TacticM Bool := do
+  let g ← getMainGoal
+  let some w := wp? (noMData (← instantiateMVars (← g.getType))) | return false
+  g.withContext do
+    let v ← getConstInfoDefn w.Q.getAppArgs[2]!.constName!
+    let some pre := v.value.getAppArgs[0]!.constName? | return false
+    unless ← recursive (← ownDefs pre) do return false
+    let cx ← unsafe mkCx (← inferType (← findOk w.E)).getAppArgs[1]!
+    (anyLoop.run cx).run' {}
+
+/-- The run by rounds (`Rounds.lean`), from the state that `a64_init` leaves. -/
+def roundsRun : TacticM Unit := do
+  resetRun
+  byRounds.set true
+  evalTactic (← `(tactic| have $(mkIdent `hrounds) := Held.mk $(mkIdent `hpre)))
+  evalTactic (← `(tactic| a64_pre))
+  let g ← getMainGoal
+  -- what is known about the input beside the premise: not the parts of it that go through rounds
+  let g ← g.withContext do
+    let mut g := g
+    for d in (← getLCtx).decls.toList.reduceOption.reverse do
+      if d.isImplementationDetail || !(← isProp d.type) then continue
+      let ty ← instantiateMVars d.type
+      if ty.isAppOf ``Held || ty.isAppOf ``Env.Ok then continue
+      if (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
+    return g
+  replaceMainGoal [g]
+  a64Run .rounds
+
+/-- Seconds that the way without rounds has first, for a function that the run by rounds may help. Every other function has no such limit. -/
+def oldWay : Nat := 40
+
+/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, for `oldWay` seconds. If the run by rounds
+fails after that, it is tried like every other again, in the time that is left. -/
+def a64Go (mode : RunMode) : TacticM Unit := do
+  let old : TacticM Unit := do
+    evalTactic (← `(tactic| a64_pre))
+    a64Run mode
+  unless mode != .summaries && (← roundsMayHelp) do return ← old
+  let saved ← saveState
+  let .error ex ← withBudget oldWay old | return
+  let why ← ex.toMessageData.toString
+  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
+  saved.restore
+  try roundsRun; logInfo m!"proved by rounds" catch ex' =>
+    a64Log fun _ => return s!"{← IO.monoMsNow} rounds: failed: {← ex'.toMessageData.toString}"
+    saved.restore
+    resetRun
+    if ex.isInterrupt then old else throw ex
+
+elab "a64_go" : tactic => a64Go .all
+elab "a64_go_early" : tactic => a64Go .early
+elab "a64_go_summaries" : tactic => a64Go .summaries
+
 elab "a64_run" : tactic => a64Run .all
 elab "a64_run_early" : tactic => a64Run .early
 elab "a64_run_summaries" : tactic => a64Run .summaries
 
 /-- Proof of `MeetsContract image signature contract`, or of `MeetsContractAnyData ..`, without any input of its own. -/
-macro "prove_contract" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run))
+macro "prove_contract" : tactic => `(tactic| (a64_shape; a64_init; a64_go))
 /-- `prove_contract` for a caller that will try the claim with the start data of the image next: for `MeetsContractAnyData`, when
 start data was read and unrolling has failed (also without the rule for later loops), the run with loop summaries does not follow. If a loop
 is too long to unroll, the summaries follow at once, as in `prove_contract`. The
 message then ends with `startNote`. -/
-macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_early))
+macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_go_early))
 /-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/
-macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_summaries))
+macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_go_summaries))
 
 end Arm64.Prove

@@ -3,6 +3,7 @@ import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
 import Arm64.Prove.Loop
 import Arm64.Prove.Lists
+import Arm64.Prove.Rounds
 /-! The main loop of the symbolic executor. -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
@@ -193,7 +194,7 @@ def natFacts : Y (List (Expr × Array FVarId)) := do
     if let some e := (← getThe ES).nat[d.fvarId]? then out := e :: out; continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
-    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
+    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isAppOf ``Held || ty.isForall && !ty.isArrow then continue
     let (r, _) ← simp ty c procs
     let e ← match r.proof? with
       | some p => mkEqMP p d.toExpr
@@ -1926,7 +1927,9 @@ where
   /-- A condition that only selects a value: no split where it is open. -/
   value (nT nF nV : Name) (nm : List (Name × Expr)) (c : Cond) : Y Expr := do
     let (P, h) ← condProp c w.f
-    match ← decideP P with
+    -- a run by rounds leaves it to the end, where a round is compared as a whole
+    let d ← if (← getThe ES).rounds && !P.isConst then pure .open_ else decideP P
+    match d with
     | .yes hp => rule nT w (nm ++ [(`hc, ← mkOfEqTrue (← mkEqTrans h hp))])
     | .no hp => rule nF w (nm ++ [(`hc, ← mkEqTrans h hp)])
     | .open_ =>
