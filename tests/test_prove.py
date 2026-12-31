@@ -460,58 +460,70 @@ end veil
         row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
         self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
 
+    LIMIT, BY = 'recursive precondition and a loop: the proof without rounds had a limit', 'proved by rounds'
+
+    def example(self, name, text=None):
+        return self.run_tool(EX / f'elf/{name}.elf', (EX / f'contracts/{name}.json').read_text(),
+                             text or (EX / f'contracts/{name}.lean').read_text(), f'{name}.contract')
+
+    def by_rounds(self, name, text, options='', tactic='prove_contract_rounds'):
+        """The theorem of an example, but proved with this tactic and these options: whether Lean accepts it, and its messages."""
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            (t / 'c.lean').write_text(text)
+            core.prepare(t, EX / f'elf/{name}.elf', json.loads((EX / f'contracts/{name}.json').read_text()), t / 'c.lean', 'Proof.Image', 'Proof.Contract')
+            thm = core.theorem('Proof.Image', 'Proof.Contract', f'{name}.contract', tactic=tactic).replace('set_option maxHeartbeats', options + 'set_option maxHeartbeats')
+            out, _, _, why = core.compile_module(t, 'Proof.Image_meets', thm, 200)
+            self.assertIn(why, (None, 'error'), out)
+            return why is None, out
+
+    def recursive(self, name, at, into='pre'):
+        """The contract of an example with a recursive definition that says nothing new, in front of `at`."""
+        text = (EX / f'contracts/{name}.lean').read_text()
+        new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace(at, f'down 2 && {at}', 1)
+        self.assertEqual(new.count('down'), 3)
+        return new
+
     def test_rounds(self):
         """The run by rounds is for a recursive precondition and a loop, and nothing else, and it comes after the proof without rounds.
         Only a function of this kind has a limit for the proof without rounds: `withBudget` sets it, and always writes this message."""
-        kind, by = 'recursive precondition and a loop: the proof without rounds had a limit', 'proved by rounds'
-        def example(name, text=None):
-            return self.run_tool(EX / f'elf/{name}.elf', (EX / f'contracts/{name}.json').read_text(),
-                                 text or (EX / f'contracts/{name}.lean').read_text(), f'{name}.contract')
-        with self.subTest('of this kind, and too much without rounds'):
-            row, out = example('first_digit')
-            self.assertEqual((row['label'], kind in out, by in out), ('unconditional', True, True), out)
-        for name in ('first_used', 'halvings', 'low_ones'):
+        for name in ('first_used', 'halvings', 'low_ones', 'ctl_peel', 'ctl_coins'):
             with self.subTest('of this kind, and proved without rounds', name=name):
-                row, out = example(name)
-                self.assertEqual((row['label'], kind in out, by in out), ('unconditional', True, False), out)
+                row, out = self.example(name)
+                self.assertEqual((row['label'], self.LIMIT in out, self.BY in out), ('unconditional', True, False), out)
         for name in ('sum8', 'find_first', 'spread_bytes'):  # unrolled, by a summary, and with three runs
             with self.subTest('a loop, but no recursion: no limit', name=name):
-                row, out = example(name)
-                self.assertEqual((row['label'], kind in out, by in out), ('unconditional', False, False), out)
+                row, out = self.example(name)
+                self.assertEqual((row['label'], self.LIMIT in out, self.BY in out), ('unconditional', False, False), out)
         with self.subTest('recursion in the postcondition only: no limit'):
-            text = (EX / 'contracts/sum8.lean').read_text()
-            new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace('o.ret.toNat == ', 'down 2 && o.ret.toNat == ')
-            self.assertEqual(new.count('down'), 3)
-            row, out = example('sum8', new)
-            self.assertEqual((row['label'], kind in out), ('unconditional', False), out)
-        with self.subTest('recursion, but no loop'):
-            text = (EX / 'contracts/clamp_u32.lean').read_text()
-            new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace('lo.toNat ≤ hi.toNat', 'lo.toNat ≤ hi.toNat && down 3')
-            self.assertEqual(new.count('down'), 3)
-            row, out = example('clamp_u32', new)
-            self.assertEqual((row['label'], kind in out), ('unconditional', False), out)
+            row, out = self.example('sum8', self.recursive('sum8', 'o.ret.toNat == '))
+            self.assertEqual((row['label'], self.LIMIT in out), ('unconditional', False), out)
+        with self.subTest('recursion, but no loop: no limit'):
+            row, out = self.example('clamp_u32', self.recursive('clamp_u32', 'lo.toNat ≤ hi.toNat'))
+            self.assertEqual((row['label'], self.LIMIT in out), ('unconditional', False), out)
+
+    def test_rounds_give_way(self):
+        """Of this kind, but the time without rounds is too short, and rounds do not prove it: then the proof without rounds runs again, without that
+        limit, and proves it. `relay_bytes` needs its loop summaries; three seconds are not enough for them."""
+        ok, out = self.by_rounds('relay_bytes', self.recursive('relay_bytes', 'decide (len.toNat ≤ 48)'), 'set_option a64.beforeRounds 3 in\n', 'prove_contract')
+        self.assertTrue(ok, out)
+        self.assertIn('and was cut off, the run by rounds failed, and the proof without rounds was started again', out)
 
     def test_rounds_refuse(self):
-        """Contracts of `first_digit` that are wrong, by rounds alone (`prove_contract_rounds`): the true one is proved that way."""
-        text = (EX / 'contracts/first_digit.lean').read_text()
-        sig = json.loads((EX / 'contracts/first_digit.json').read_text())
-        def refused(text):
-            with tempfile.TemporaryDirectory() as t:
-                t = pathlib.Path(t)
-                (t / 'c.lean').write_text(text)
-                core.prepare(t, EX / 'elf/first_digit.elf', sig, t / 'c.lean', 'Proof.Image', 'Proof.Contract')
-                out, _, _, why = core.compile_module(t, 'Proof.Image_meets', core.theorem('Proof.Image', 'Proof.Contract', 'first_digit.contract',
-                                                                                          tactic='prove_contract_rounds'), 120)
-                return why == 'error' and 'error:' in out or (False if why is None else why)
-        self.assertIs(refused(text), False)
-        for what, old, new in (('another mark', '97 + 2 * digit', '97 + 2 * digit + digit / 9'),
-                               ('one round more than the precondition promises', '== 16 && (lead 6', '== 16 && (lead 7'),
-                               ('no carry between the words', '10 * f.upper + 10 * f.lower / 2 ^ 64', '10 * f.upper'),
-                               ('the state one round early', 'some (tens f / 2 ^ 64, rest f)', 'some (tens f / 2 ^ 64, f)')):
-            with self.subTest(what):
+        """Wrong contracts, by rounds alone (`prove_contract_rounds`). The first two were given with the examples, as contracts that no tool may prove."""
+        tile, pond, dice = ((EX / f'contracts/{n}.lean').read_text() for n in ('tile_square', 'pond_days', 'dice_reroll'))
+        self.assertTrue(self.by_rounds('dice_reroll', dice)[0])
+        for what, name, text, old, new in (
+                ('one round more than the postcondition looks ahead', 'tile_square', tile, '=> stops 10', '=> stops 11'),
+                ('the state one round too late', 'pond_days', pond, 'let f := final rain.toNat 6 (level.toNat, le days)', 'let f := step rain.toNat (final rain.toNat 6 (level.toNat, le days))'),
+                ('one round more than the postcondition looks ahead', 'dice_reroll', dice, '=> stops 4', '=> stops 5'),
+                ('another constant in the step', 'dice_reroll', dice, '1013904223', '1013904225'),
+                ('another test', 'dice_reroll', dice, '2 ^ 29 < 6', '2 ^ 29 < 7')):
+            with self.subTest(what, name=name):
                 wrong = text.replace(old, new)
                 self.assertNotEqual(wrong, text)
-                self.assertIs(refused(wrong), True)
+                ok, out = self.by_rounds(name, wrong)
+                self.assertEqual((ok, 'error:' in out), (False, True), out)
 
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
