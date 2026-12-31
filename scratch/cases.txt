@@ -38,3 +38,4 @@ outside_free outside open
 inside_ok inside proved
 near_bad near open
 writable writable open
+v_add v_add proved
