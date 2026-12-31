@@ -28,3 +28,7 @@ static const uint8_t class_entry[64] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
     1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0};
 uint32_t char_class(uint32_t c) { return c < 128 ? class_entry[class_block[c >> 3] + (c & 7)] : 0; }
+/* buffers of any length: no bound on the number of iterations */
+void number_bytes(uint8_t *p, uint64_t len) { for (uint64_t i = 0; i < len; i++) p[i] = (uint8_t)i; }
+void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len--) *to++ = (uint8_t)~*from++; }
+void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }

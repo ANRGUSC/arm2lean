@@ -1,6 +1,7 @@
 import Arm64.Prove.Exec
 import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
+import Arm64.Prove.Loop
 /-! The main loop of the symbolic executor. -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
@@ -191,7 +192,7 @@ def natFacts : Y (List (Expr × Array FVarId)) := do
     if let some e := (← getThe ES).nat[d.fvarId]? then out := e :: out; continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
-    if ty.isAppOf ``Env.Ok || ty.isForall && !ty.isArrow then continue
+    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
     let (r, _) ← simp ty c procs
     let e ← match r.proof? with
       | some p => mkEqMP p d.toExpr
@@ -1376,8 +1377,9 @@ def leProof (a b : Expr) : Y Expr := do
           if same t then if let some n' := natLit? n then if x ≤ n' then
             return ← mkExpectedTypeHint (mkAppN (mkConst ``le_of_low) #[mkNatLit x, b, mkNatLit n', d.toExpr, boolRfl]) p
         | _ => pure ()
-    let some h ← omegaProve p | want (.vars (← smallVars a)) m!"bound not proved: {p}"
-    return h
+    if let some h ← omegaProve p then return h
+    if (← getThe ES).probing then return ← mkFreshExprSyntheticOpaqueMVar p
+    want (.vars (← smallVars a)) m!"bound not proved: {p}"
 
 def nAdd (a : Expr) (n : Nat) : Expr :=
   match natLit? a with
@@ -1385,7 +1387,45 @@ def nAdd (a : Expr) (n : Nat) : Expr :=
   | none => mkApp6 (mkConst ``HAdd.hAdd [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)
       (mkApp2 (mkConst ``instHAdd [0]) (mkConst ``Nat) (mkConst ``instAddNat)) a (mkNatLit n)
 
-/-- Value of a load at an offset that is not a literal. -/
+/-- Whether a loop has filled a part of these contents. -/
+partial def hasFill (m : Expr) : Bool :=
+  match m.getAppFnArgs with
+  | (``Mm.wr, #[_, _, _, m']) => hasFill m'
+  | (``Mm.base, #[f]) => f.isAppOfArity ``fill 4
+  | _ => false
+
+def wSub := bSub 64
+def wMul := bMul 64
+
+/-- A number that is a literal, the number of a word, or such a number and a literal, as a word. Only a guess: the sum may wrap. -/
+def offWord? (e : Expr) : Option Expr :=
+  match natLit? e with
+  | some n => if n < 2 ^ 64 then some (wordLit n) else none
+  | none => match e.getAppFnArgs with
+    | (``BitVec.toNat, #[w, x]) => if natLit? w == some 64 then some x else none
+    | (``HAdd.hAdd, #[_, _, _, _, a, k]) => do
+      let k ← natLit? k
+      guard (a.isAppOfArity ``BitVec.toNat 2 && natLit? a.appFn!.appArg! == some 64)
+      return wAdd a.appArg! (wordLit k)
+    | _ => none
+
+def natMul (k : Nat) (a : Expr) : Expr := mkApp6 (mkConst ``HMul.hMul [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)
+  (mkApp2 (mkConst ``instHMul [0]) (mkConst ``Nat) (mkConst ``instMulNat)) (mkNatLit k) a
+def natAdd (a b : Expr) : Expr := mkApp6 (mkConst ``HAdd.hAdd [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)
+  (mkApp2 (mkConst ``instHAdd [0]) (mkConst ``Nat) (mkConst ``instAddNat)) a b
+def ltE (a b : Expr) : Expr := mkApp4 (mkConst ``LT.lt [0]) (mkConst ``Nat) (mkConst ``instLTNat) a b
+def natEq (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) a b
+def wordNat (x : Expr) : Expr := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) x
+
+/-- Which value of a sequence with `s` bytes each is at `off`, if the first is at `o`. -/
+def valueIndex (o off : Expr) (s : Nat) : Option Expr := do
+  let a ← offWord? off; let b ← offWord? o
+  let (l, st) := (parseLin (wSub a b)).run {}
+  let p := polyOf l st.atoms.size
+  guard (s > 0 && p.all (· % s == 0))
+  return buildLin st.atoms (p.map (· / s))
+
+/-- Value of a load at an offset that is not a literal, or from contents that a loop has filled. -/
 partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
   let lhs := mkApp3 (mkConst ``Mm.load) sz off m
   match m.getAppFnArgs with
@@ -1394,10 +1434,15 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
     let some n := byteAt.szOf sz | throwError "size"
     let le (a b : Expr) := mkAppM ``LE.le #[a, b]
     let p := mkOr (← le (nAdd o k) off) (← le (nAdd off n) o)
-    if let some h ← omegaProve p then
+    let skip (h : Expr) : Y (Expr × Expr) := do
       let (x, hx) ← symLoad m' sz off
       let pr ← mkAppOptM ``load_skip #[o, off, s, sz, v, x, m', h, hx]
       return (x, pr)
+    if let (some a, some b) := (natLit? o, natLit? off) then
+      if a + k ≤ b || b + n ≤ a then return ← skip (← mkDecideProof p)
+      if a != b || k != n then
+        if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
+    if let some h ← omegaProve p then return ← skip h
     if k == n then
       if let some h ← omegaProve (← mkEq o off) then
         let x := mkApp2 (mkConst ``Size.trunc) sz v
@@ -1407,11 +1452,45 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
         let pr ← mkAppOptM ``load_ite #[o, off, v, x, m', hx]
         let_expr Eq _ _ rhs := ← inferType pr | throwError "load"
         return (rhs, pr)
+    if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
+    if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0
+    if let some b := natLit? off then
+      if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
     let v := mkApp3 (mkConst ``rdf) f sz off
     return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
   | _ => throwError "memory {m}"
+where
+  /-- From `fill o n g f0`: before or after the filled part, one of its values, or a byte on either side. -/
+  filled (o n g f0 : Expr) : Y (Expr × Expr) := do
+    let some k := byteAt.szOf sz | throwError "size"
+    unless f0.isAppOfArity ``Mm.get 1 do throwError "contents {f0}"
+    let m' := f0.appArg!
+    let p := mkOr (leE (natAdd o n) off) (leE (nAdd off k) o)
+    let skip (h : Expr) : Y (Expr × Expr) := do
+      let (x, hx) ← symLoad m' sz off
+      return (x, mkAppN (mkConst ``fill_skip) #[o, n, off, g, m', sz, x, h, hx])
+    if let some h ← omegaProve p then return ← skip h
+    if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
+    unless g.isAppOfArity ``gen 2 do throwError "a loop reads what it stores"
+    let some s := natLit? g.appFn!.appArg! | throwError "stride"
+    let v := g.appArg!
+    let some i := valueIndex o off s | want (.vars (← smallVars off)) m!"load across the values of a loop {off} {o}"
+    let val := mkApp2 (mkConst ``Size.trunc) sz (mkApp v i).headBeta
+    if s == k then
+      let hi := natEq off (natAdd o (natMul s (wordNat i)))
+      if let some h2 ← omegaProve (leE (nAdd (natMul s (wordNat i)) s) n) then
+        if let some h1 ← omegaProve hi then
+          return (val, mkAppN (mkConst ``fill_load) #[o, n, off, mkNatLit s, i, v, f0, sz, ← mkEqRefl (mkNatLit s), h1, h2])
+    if s == 1 && k == 1 then
+      let c := mkAnd (leE o off) (ltE off (natAdd o n))
+      if let some h ← omegaProve (← mkArrow c (natEq off (natAdd o (wordNat i)))) then
+        let (x, hx) ← symLoad m' sz off
+        let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
+        let pr := mkAppN (mkConst ``fill_ite) #[o, n, off, i, v, m', x, h, hx]
+        return (mkApp5 (mkConst ``ite [1]) wordTy c inst val x, pr)
+    want (.vars (← smallVars off)) m!"load at the edge of what a loop has stored {off} {o}"
 
 /-- Common arguments of the memory rules. -/
 def memArgs (w : WPv) (s : SegAt) (bytes : Nat) : Y (List (Name × Expr)) := do
@@ -1493,7 +1572,7 @@ def ruleB (n : Name) (w : WPv) (named : List (Name × Expr)) (k : Expr → Y Exp
 
 /-- Value of a load, with the proof. -/
 def loadVal (w : WPv) (s : SegAt) (sz : Size) (off : Expr) (offN : Option Nat) : Y (Expr × Expr) := do
-  match offN with
+  match if hasFill s.c then none else offN with
   | some o =>
     absEq (m := X) (valuesOf w.r w.f w.C) (mkApp3 (mkConst ``Mm.load) (toExpr sz) off s.c) fun sub _ => do
       let some v ← loadAt (toExpr sz) o (sub s.c) | do

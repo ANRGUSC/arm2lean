@@ -84,6 +84,12 @@ theorem getD_map_range (n j : Nat) (f : Nat → Byte) : ((List.range n).map f).g
   simp only [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_range]
   by_cases h : j < n <;> simp [h]
 
+theorem getD_map (l : List Byte) (f : Byte → Byte) (j : Nat) : (l.map f).getD j 0 = if j < l.length then f (l.getD j 0) else 0 := by
+  simp only [List.getD_eq_getElem?_getD, List.getElem?_map]
+  by_cases h : j < l.length
+  · simp [h]
+  · simp [h, List.getElem?_eq_none (Nat.not_lt.1 h)]
+
 /-- A string that ends at its first 0: what one byte says about the length. -/
 theorem str_end {l : List Byte} {k : Nat} (hs : l.idxOf 0#8 + 1 = l.length) (h : l.getD k 0#8 = 0#8) : l.length ≤ k + 1 := by
   rcases Nat.lt_or_ge k l.length with hk | hk
