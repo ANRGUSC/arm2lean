@@ -507,12 +507,16 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let saved ← Meta.saveState
   let nat := (← get).nat
   act g
+  a64Log fun _ => return s!"{← IO.monoMsNow} path: goals done"
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
   if h.hasMVar || h.hasSorry then throwError "open goals"
+  a64Log fun _ => return s!"{← IO.monoMsNow} path: proof term read"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
+  a64Log fun _ => return s!"{← IO.monoMsNow} path: parts shared"
   let h ← g.withContext <| auxThm "path" ty h
+  a64Log fun _ => return s!"{← IO.monoMsNow} path: theorem added"
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
   saved.restore
