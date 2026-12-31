@@ -513,7 +513,7 @@ def omegaFacts (facts : Array Expr) (goal : Expr) : MetaM (Option Expr) := do
     return none
 
 /-- A closed number, computed by the kernel's evaluator. -/
-def evalNat (e : Expr) : MetaM Nat := do
+def kernelNat (e : Expr) : MetaM Nat := do
   match ← quickWhnf e with
   | .ok r =>
     match r.rawNatLit? <|> r.nat? with
@@ -527,7 +527,7 @@ def evalVals (F : Expr) (n : Nat) (step : Nat := 512) : MetaM (Array Nat) := do
   let mut j := 0
   while j < n do
     let m := min step (n - j)
-    let v ← evalNat (mkApp3 (mkConst ``packVals) F (mkRawNatLit j) (mkRawNatLit m))
+    let v ← kernelNat (mkApp3 (mkConst ``packVals) F (mkRawNatLit j) (mkRawNatLit m))
     for i in [0:m] do out := out.push ((v >>> (64 * i)) % 2 ^ 64)
     j := j + m
   return out
@@ -547,9 +547,9 @@ def uptoParts (Q : Expr) (n step : Nat) (part : Nat → Nat → MetaM Expr) : Me
 def packedTable (imgE k : Expr) (len : Nat) : MetaM (Expr × Expr) := do
   let code := mkApp (mkConst ``Image.code) imgE
   let kN := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) k
-  let room ← evalNat (mkApp3 (mkConst ``roomAt) code kN (mkRawNatLit len))
+  let room ← kernelNat (mkApp3 (mkConst ``roomAt) code kN (mkRawNatLit len))
   if room < len || len == 0 then throwError "block: the table is not inside one piece of the image"
-  let T ← evalNat (mkApp3 (mkConst ``packAt) code kN (mkRawNatLit len))
+  let T ← kernelNat (mkApp3 (mkConst ``packAt) code kN (mkRawNatLit len))
   let TE := mkRawNatLit T
   match ← quickWhnf (mkApp4 (mkConst ``packOk) code kN (mkRawNatLit len) TE) with
   | .ok r => unless r.isConstOf ``Bool.true do throwError "block: the table is not inside one piece of the image"
@@ -778,7 +778,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
               let some (img3, sz3, k3) := romTable? f3 | continue
               unless img3 == imgE do continue
               let code := mkApp (mkConst ``Image.code) imgE
-              let room ← evalNat (mkApp3 (mkConst ``roomAt) code (mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) k3) (mkRawNatLit (2 ^ 20)))
+              let room ← kernelNat (mkApp3 (mkConst ``roomAt) code (mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) k3) (mkRawNatLit (2 ^ 20)))
               if room == 0 then continue
               let (T3, hP3) ← packedTable imgE k3 room
               let roomE := mkRawNatLit room
