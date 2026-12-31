@@ -298,7 +298,7 @@ def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
 /-- Find a plan by trial runs. The state is as before afterwards. If there is no plan because a side condition was not shown: the words
 that the registers of the loop are shifted by, since a bound on a power of two is known once its exponent is, or the condition that an
 address depends on. `literal`: also for a loop whose number of iterations is a short literal, which is unrolled otherwise (`LoopLater.lean` asks). -/
-def planLoop (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option Plan × Option Want) := do
+def planOnce (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option Plan × Option Want) := do
   let lctx ← getLCtx
   let outer (e : Expr) (ok : Array Expr := #[]) : Bool := !e.hasMVar && !e.hasAnyFVar fun f => !lctx.contains f && !ok.contains (.fvar f)
   let goal (w : WPv) : X MVarId := return (← mkFreshExprSyntheticOpaqueMVar w.expr).mvarId!
@@ -425,8 +425,8 @@ def planLoop (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option 
       invs := invs.filter (!b.contains ·)
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
-  let wanted := (← get).want
-  saved.restore; set st
+  let wanted := (← get).want; let tab := (← get).tabOpen
+  saved.restore; set { st with tabOpen := tab.map fun (xs : Array Expr) => xs.filter fun x => outer x }
   match r with
   | .ok p =>
     if let some p := p then
@@ -442,6 +442,19 @@ def planLoop (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option 
                 -- after this split there may be a plan
                 if split.isNone then modify fun s => { s with hopeless := h :: s.hopeless }
                 return (none, split)
+
+/-- `planOnce`, and once more with the rules for long tables if a load from a table had no bound. Not if a word from before the loop that is in
+the address has few values: such a loop is unrolled, and the path is split there. -/
+def planLoop (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option Plan × Option Want) := do
+  let st ← get
+  modify fun s => { s with tabOpen := none }
+  let r ← planOnce w h last len literal
+  let some xs := (← get).tabOpen | return r
+  if r.1.isSome || r.2.isSome then return r
+  for x in xs do
+    if (← (omegaProve (← mkAppM ``LT.lt #[← mkAppM ``BitVec.toNat #[x], mkNatLit 72])).run #[]).1.isSome then return r
+  set { st with tabLong := true }
+  try planOnce w h last len literal finally modify fun s => { s with tabLong := st.tabLong }
 
 /-- `Same` for contents that agree one by one, `hs` proves `∀ j, a.get j = b.get j`. -/
 def sameList (as bs hs : List Expr) : MetaM Expr := do
