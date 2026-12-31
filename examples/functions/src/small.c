@@ -55,3 +55,5 @@ void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
     for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)(from[i] ^ 0x18);
     for (uint32_t i = 0; i < len; i++) to[i] = mid[i] | 0x100u;
 }
+/* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
+uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }

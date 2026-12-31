@@ -501,6 +501,17 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
   let mut out := []
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
+    -- the first byte equal to byte `j` is at `j` or before it: so a fact says it whose equation has replaced the byte
+    if let some t := d.type.find? fun (t : Expr) => match t.getAppFnArgs with
+        | (``List.idxOf, #[_, _, c, l]) => c.isAppOfArity ``List.getD 4 && c.getArg! 1 == l && !t.hasLooseBVars
+        | _ => false then
+      let c := t.getArg! 2; let l := t.getArg! 3; let j := c.getArg! 2
+      if (natLit? j).isNone && c.appArg!.isAppOf ``BitVec.ofNat then
+        let h := mkAppN (mkConst ``idxOf_le) #[l, c, j, ← mkEqRefl c]
+        let (cx, procs) ← natSimp
+        let (r, _) ← simp (mkOr (leE (← mkAppM ``List.length #[l]) j) (leE t j)) cx procs
+        let h ← match r.proof? with | some p => mkEqMP p h | none => pure h
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
     let p := d.type.not?.getD d.type
     if let (none, some (l, c)) := (d.type.not?, idxOf?.member? d.type) then
       if (← inferType c).isAppOf ``BitVec then
@@ -534,14 +545,17 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
     out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
   return out
 
+/-- Whether the run with loop summaries is on. The tactics that a run starts at the end of a path look at it, too. -/
+initialize withSummaries : IO.Ref Bool ← IO.mkRef false
+
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
-def omegaProve (p : Expr) : Y (Option Expr) := do
+def omegaProveIn (p : Expr) (first : List (Expr × Array FVarId)) : Y (Option Expr) := do
   modifyThe ES fun s => { s with omegas := s.omegas + 1 }
   -- debugging: a call that never comes back is the last line
   if (← IO.getEnv "A64OMEGA").isSome then a64Log fun _ => return s!"{← IO.monoMsNow} omega? {((toString (← ppExpr p)).replace "\n" " ").take 220}"
   -- only facts that are linked to the goal through common variables
   let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
-  let mut left := (← firstFacts) ++ (← natFacts)
+  let mut left := first ++ (← natFacts)
   let mut fs : List Expr := []
   if known.isEmpty then fs := left.map (·.1) else
     let mut more := true
@@ -570,7 +584,7 @@ def omegaProve (p : Expr) : Y (Option Expr) := do
     if fs.length < 6 then return none
     let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
     let mut near := []
-    let all := (← firstFacts) ++ (← natFacts)
+    let all := first ++ (← natFacts)
     for _ in [0:3] do
       for (e, vs) in all do
         if vs.size ≤ 2 && vs.any known.contains && !near.contains e then
@@ -800,6 +814,22 @@ where
       saved.restore
       return none
     tryCatchRuntimeEx body handler
+
+/-- `omegaProveIn`. With loop summaries, a long proof becomes a lemma of its own. Such a proof uses many of its parts more than once. When the
+kernel meets two copies of one, it can compare them part by part along every way through them, and then it does not come back. The name of a lemma
+is compared at once. Without summaries the proofs stay in place, as they were. -/
+def omegaProve (p : Expr) : Y (Option Expr) := do
+  let h? ← match ← omegaProveIn p [] with
+    | some h => pure (some h)
+    | none => do
+      -- what the bytes of a list say about the first of a kind, only where the rest doesn't settle it
+      let first ← firstFacts
+      if first.isEmpty then pure none else omegaProveIn p first
+  let some h := h? | return none
+  unless ← withSummaries.get do return some h
+  let h ← instantiateMVars h; let ty ← instantiateMVars p
+  if h.approxDepth < 12 || h.hasMVar || ty.hasMVar then return some h
+  return some (← mkAuxTheorem ty h (zetaDelta := true))
 
 /-- Projection of the flags of a logical instruction. -/
 def flagProj (n : Name) (f : Expr) : Option Expr :=

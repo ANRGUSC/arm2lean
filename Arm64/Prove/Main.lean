@@ -649,7 +649,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}; resetLater
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -1984,11 +1984,13 @@ def a64Run (mode : RunMode) : TacticM Unit := do
     let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
       a64Log fun _ => return s!"{note}, since: {← ex.toMessageData.toString}"
       cx.failed.modify (·.or (some ex))
+      withSummaries.set s.summ
       saved.restore
       let cx ← unsafe mkCx imgE
       ((runAll finish g).run cx).run s
     -- the run as it was before the rule for later loops (`LoopLater.lean`)
     let unrollAll := restart "without loop summaries and without the rule for later loops"
+    if mode == .summaries then withSummaries.set true
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
