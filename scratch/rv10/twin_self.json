@@ -1,0 +1,1 @@
+{"params": [{"kind": "region", "mode": "in"}, {"kind": "u64"}], "returns": "u64"}
