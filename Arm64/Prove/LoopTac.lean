@@ -248,7 +248,8 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
     -- bytes before the first `b` of a list
     if let (true, (``List.getD, #[_, l, j, _])) := (neg, a.getAppFnArgs) then
       let some first ← idxOf? l b | return none
-      return some #[leE j first]
+      -- the index itself has the same bound: otherwise a sum with it might have wrapped
+      return some #[leE j first, leE (wordNat i) first]
     unless neg do return none
     let some w ← width a | return none
     let some T := solveFor? (bSub w a b) i w | return none
@@ -264,8 +265,8 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
     unless lin x && lin y do return none
     let before (x : Expr) := num w (linExpr (x.replace fun t => if t == iw then some (bSub w iw (litW w 1)) else none) w)
     let prev := if strict then ltE (before x) (before y) else leE (before x) (before y)
-    -- a bound on the whole index, if the condition is about its lower part
-    let whole := if w < 64 && !y.containsFVar i.fvarId! then #[leE (wordNat i) (num w y)] else #[]
+    -- a bound on the index itself: `x` may be a sum, or its lower part
+    let whole := if !y.containsFVar i.fvarId! then #[leE (wordNat i) (num w y)] else #[]
     return some (#[prev, leE (num w x) (num w y)] ++ whole)
   | _ => return none
 
@@ -379,7 +380,9 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
     probing false
     let mut invs := #[]
     for b in ← cands.get do
-      let ((some _), _) ← (omegaProve (mkApp b (wordLit 0)).headBeta).run #[] | continue
+      let ((some _), _) ← (omegaProve (mkApp b (wordLit 0)).headBeta).run #[]
+        | a64Log fun _ => return s!"loop {h}: not at the start: {← ppExpr b}"
+          continue
       invs := invs.push b
     -- 3. invariants and values
     for _ in [0:invs.size + 1] do
@@ -410,6 +413,7 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
       if b.isEmpty then
         let some vs ← vals.get | throwError "no way back"
         return some { p1 with vals := vs }
+      a64Log fun _ => return s!"loop {h}: not kept by an iteration: {← b.mapM fun e => return toString (← ppExpr e)}"
       invs := invs.filter (!b.contains ·)
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
