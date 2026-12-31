@@ -33,3 +33,9 @@ void relay_bytes(uint8_t *to, const uint8_t *from, uint32_t len) {
     for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
     for (uint32_t i = 0; i < len; i++) to[i] = (uint8_t)(mid[i] ^ 0x0f);
 }
+/* the same with words in the second loop, up to 12: a summary of that loop does not reach the contract yet, so the proof unrolls after all */
+void spread_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[12];
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i];
+}
