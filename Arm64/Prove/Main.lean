@@ -557,6 +557,34 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead }
   g.assign h
 
+/-- Debugging: the smallest part of a proof that the kernel does not check within a limit, and the way there. -/
+partial def slowPart (e : Expr) (log : String → MetaM Unit) (depth : Nat := 0) : MetaM Unit := do
+  let slow (e : Expr) : MetaM Bool := do
+    if e.isFVar || e.isConst || e.isSort || e.isLit || e.isBVar then return false
+    let ty ← inferType e
+    let xs := ((← getLCtx).foldl (init := #[]) fun a d => if d.isImplementationDetail then a else a.push d.toExpr)
+    let v ← mkLambdaFVars xs e (usedOnly := true); let t ← mkForallFVars xs ty (usedOnly := true)
+    let d := Declaration.opaqueDecl { name := `slowPart.probe, levelParams := [], type := t, value := v, isUnsafe := false, all := [`slowPart.probe] }
+    match (← getEnv).addDeclCore 40000000 d none with
+    | .ok _ => return false
+    | .error .deterministicTimeout => return true
+    | .error (.other m) => log s!"other: {m}"; return false
+    | .error ex => log s!"error {(← (ex.toMessageData {}).toString).take 300}"; return false
+  match e with
+  | .lam n d b bi => withLocalDecl n bi d fun x => slowPart (b.instantiate1 x) log depth
+  | .mdata _ b => slowPart b log depth
+  | .letE n t v b _ =>
+    if ← slow v then slowPart v log (depth + 1) else withLetDecl n t v fun x => slowPart (b.instantiate1 x) log depth
+  | _ =>
+    let f := e.getAppFn; let args := e.getAppArgs
+    let head := if f.isConst then toString f.constName! else "function"
+    for x in args.push f, k in [0:args.size + 1] do
+      if ← slow x then
+        log s!"{depth} {head} argument {k}"
+        return ← slowPart x log (depth + 1)
+    log s!"HERE {head}: {(toString (← ppExpr (← inferType e))).take 1500}"
+    for x in args, k in [0:args.size] do log s!"  {k}: {((toString (← ppExpr x)).replace "\n" " ").take 400}"
+
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
 partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
   let timed (act : CoreM Unit) : CoreM Unit := do
@@ -568,6 +596,17 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
       let v := info.value?.getD (mkConst ``True)
       let ty := (toString (← (ppExpr info.type).run')).replace "\n" " "
       (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n} objects {← v.numObjs} depth {v.approxDepth} uses {v.getUsedConstants.toList.take 40}\nstatement {ty.take 6000}"
+    if let some (.thmInfo v) := srcs.findSome? fun e => e.find? n then
+      match (← getEnv).addDeclCore 60000000 (.thmDecl v) none with
+      | .error .deterministicTimeout =>
+        let put (l : String) : MetaM Unit := do
+          if let some log ← IO.getEnv "A64LOG" then
+            let h ← IO.FS.Handle.mk log .append
+            h.putStrLn l; h.flush
+        put s!"{t0} slow theorem {n}"
+        (slowPart v.value put).run'
+        throwError "slow theorem"
+      | _ => pure ()
     withOptions (fun o => o.setBool `Elab.async false) act
     let some log ← IO.getEnv "A64LOG" | return
     let h ← IO.FS.Handle.mk log .append
