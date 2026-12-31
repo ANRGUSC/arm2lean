@@ -86,3 +86,32 @@ sub(M, '    let ls ← loopStat.get\n', '''    if let some h ← profH.get then
       h.putStrLn s!"done {st.steps} {st.paths} {st.omegas}"; h.flush
     let ls ← loopStat.get
 ''')
+
+# omega: result, milliseconds, whether the same question was asked before (hash of the goal and of all facts), and the stage that answered
+if 'omega' in var:
+    D = 'Drive.lean'
+    sub(D, '/-- Linear arithmetic with all facts of the context. Words are read as numbers. -/', """initialize omStage : IO.Ref (Std.HashMap UInt64 String) ← IO.mkRef {}
+def omSay (stage : String) (t0 : Nat) (ok : Bool) : BaseIO Unit := do
+  profEv s!"om {stage} {if ok then 1 else 0} {(← IO.monoMsNow) - t0}" "4"
+def omT {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] (stage : String) (act : m (Option Expr)) : m (Option Expr) := do
+  let t0 ← (IO.monoMsNow : BaseIO _)
+  let r ← act
+  (omSay stage t0 r.isSome : BaseIO _)
+  return r
+
+/-- Linear arithmetic with all facts of the context. Words are read as numbers. -/""")
+    sub(D, '    core near p : Y (Option Expr))', '    omT "near" (core near p) : Y (Option Expr))')
+    sub(D, 'if let some r ← big fs0 p true then return some r', 'if let some r ← omT "big1" (big fs0 p true) then return some r')
+    sub(D, 'if let some r ← normal fs0 p then return some r', 'if let some r ← omT "normal" (normal fs0 p) then return some r')
+    sub(D, 'if let some r ← core fs0 p then return some r', 'if let some r ← omT "core0" (core fs0 p) then return some r')
+    sub(D, 'if let some r ← big fs0 p then return some r', 'if let some r ← omT "big2" (big fs0 p) then return some r')
+    sub(D, '    if let some r ← core fs p then return some r\n    if fields', '    if let some r ← omT "core1" (core fs p) then return some r\n    if fields')
+    sub(D, 'let h? ← match ← omegaProveIn p [] with', """let pp ← instantiateMVars p
+  let mut hh : UInt64 := pp.hash
+  for d in ← getLCtx do unless d.isImplementationDetail do hh := mixHash hh (← instantiateMVars d.type).hash
+  let st ← get
+  let zone := s!"{if st.probing then "plan" else "path"}"
+  let tq ← IO.monoMsNow
+  let h? ← match ← omT s!"all{zone}" (omegaProveIn p []) with""")
+    sub(D, '      if first.isEmpty then pure none else omegaProveIn p first', '      if first.isEmpty then pure none else omT "again" (omegaProveIn p first)')
+    sub(D, '  let some h := h? | return none\n  unless ← withS', '  profEv s!"oq {hh} {if h?.isSome then 1 else 0} {(← IO.monoMsNow) - tq} {pp.hash}" "5"\n  let some h := h? | return none\n  unless ← withS')

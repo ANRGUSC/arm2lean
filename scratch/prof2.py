@@ -42,7 +42,7 @@ def table(L, what):
 T0 = None; ch = []; subm = []; busy = []; leafs = []
 for l in f.read_text(errors='replace').split('\n'):
     p = l.split('|')
-    if len(p) != 4: continue
+    if len(p) != 4 or p[3] in '45': continue
     if p[3] == '2': T0 = int(p[2]); ch = []; subm = []; leafs = []
     if T0 is None: continue
     s = round((int(p[2]) - T0) / 1e9, 1)
@@ -52,12 +52,30 @@ for l in f.read_text(errors='replace').split('\n'):
 print(v0, 'leaf ends', leafs)
 print(v0, 'submitted at', subm)
 print(v0, 'chain from to', [(a[1], b[1]) for a, b in zip(ch[::2], ch[1::2]) if b[1] - a[1] > 0.3])
+om = collections.defaultdict(list); oq = []
+for l in f.read_text(errors='replace').split('\n'):
+    p = l.split('|')
+    if len(p) != 4: continue
+    if p[3] == '2': om.clear(); oq = []
+    if p[3] == '4': _, s, ok, ms = p[1].split(); om[s, ok].append(int(ms))
+    if p[3] == '5': _, h, ok, ms, g = p[1].split(); oq.append((h, ok, int(ms), g))
+for k0, x in sorted(om.items()):
+    x.sort(reverse=True); print(v0, 'omega stage', k0[0], 'proved' if k0[1] == '1' else 'failed', 'calls', len(x), 'seconds', round(sum(x) / 1000, 1), 'largest ms', x[:8])
+if oq:
+    seen = {}; rep = 0; n = 0; seeng = {}
+    repg = 0; ng = 0
+    for h, ok, ms, g in oq:
+        if h in seen: rep += ms; n += 1
+        seen[h] = 1
+        if (g, ok) in seeng: repg += ms; ng += 1
+        seeng[g, ok] = 1
+    print(v0, 'omega questions', len(oq), 'seconds', round(sum(x[2] for x in oq) / 1000, 1), 'same goal and facts before', n, 'seconds', rep / 1000, 'same goal and result before', ng, 'seconds', repg / 1000)
 cur = []; k = 1
 for l in f.read_text(errors='replace').split('\n'):
     if l.startswith('done'): print(v0, 'steps splits omegas', l[5:]); continue
     p = l.split('|')
     if len(p) != 4: continue
-    if p[1] in ('chain', 'submit'): continue
+    if p[1] in ('chain', 'submit') or p[3] in '45': continue
     if p[3] == '2' or (p[1] == 'run' and p[3] == '1'):
         table(cur, f'run{k}'); k += bool(cur); cur = []
         if p[3] == '2': print(v0, p[1])
