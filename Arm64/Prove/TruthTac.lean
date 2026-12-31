@@ -778,6 +778,12 @@ def packedTable (imgE k : Expr) (len : Nat) : MetaM (Expr × Expr) := do
   let h ← auxThm "packed" stmt prf
   return (TE, h)
 
+/-- The number of bytes from `k` on, at most `len`, that lie in one piece of the image: what is read past them is read through the image. -/
+def lenIn (imgE k : Expr) (len : Nat) : MetaM Nat := do
+  let r ← kernelNat (mkApp3 (mkConst ``roomAt) (mkApp (mkConst ``Image.code) imgE) (mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) k) (mkRawNatLit len))
+  -- a few entries of the last block only
+  return if r < len && r + 4096 ≥ len && r > 0 then r else len
+
 /-- The equations of the nodes below `root` that linear arithmetic can use: what a node equals in terms of its
 arguments where that is not visible in the term, and the bound of a value read from a table. Tables are not entered. -/
 partial def nodeFacts (st : TSt) (root : Nat) (written : Bool := false) : MetaM (Array Expr) := do
@@ -997,7 +1003,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           let i1 := st.nodes[ri]!.args[0]!
           let some a1 := aff[i1]! | throwError "block: first index"
           p1 := a1.ch; q1 := a1.c
-          let len1 := a1.ch * (H - 1) + a1.c + (sizeBytes? sz1).getD 8
+          let len1 ← lenIn imgE k1 (a1.ch * (H - 1) + a1.c + (sizeBytes? sz1).getD 8)
           let (T1, hP1) ← packedTable imgE k1 len1
           let len1E := mkRawNatLit len1
           rd1 := fun i => mkAppN (mkConst ``rdT) #[imgE, k1, len1E, T1, sz1, i]
@@ -1023,7 +1029,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
         let bases ← evalVals baseE H
         a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: first entries of {H} blocks"
         let n := bases.foldl max 0 + 2 ^ o
-        let len2 := q0 + S * (n - 1) + bytes
+        let len2 ← lenIn imgE kE (q0 + S * (n - 1) + bytes)
         let (T2, hP2) ← packedTable imgE kE len2
         let len2E := mkRawNatLit len2
         let rd2 (i : Expr) : Expr := mkAppN (mkConst ``rdT) #[imgE, kE, len2E, T2, szE, i]

@@ -956,9 +956,11 @@ elab "a64_post" : tactic => do
   let v ← getConstInfoDefn cE.constName!
   let defs ← ownDefs v.value.getAppArgs[1]!.constName!
   let ids := (#[cE.constName!] ++ defs).map fun n => mkIdent n
-  let longList ← defs.anyM fun n => do
-    let some v := (← getConstInfo n).value? | return false
-    return listCount v 256 ≥ 256
+  -- lists with 256 elements or more in all, in the contract's own definitions
+  let cells ← defs.foldlM (init := 0) fun k n => do
+    let some v := (← getConstInfo n).value? | return k
+    return k + listCount v 256
+  let longList := cells ≥ 256
   -- explicit outputs
   let ((outs, ho), (ret, hr), hs) ← g.withContext do
     let hE ← findOk w.E
