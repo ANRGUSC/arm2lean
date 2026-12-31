@@ -584,8 +584,10 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             return ← runAll finish g
           | .split xs =>
             if let some new ← splitFor g (.vars xs) then return ← allPaths finish new
-            if let some e ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
+            if let some (e, _) ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
           | .none => pure ()
+    else if let (some _, some a) := ((← get).due, wordLit? w.pc) then
+      if ← summaryDue g w a then throwError "a loop with a summary"
     -- the lemma about the instruction must outlive a failed step
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
@@ -621,6 +623,11 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | none =>
             let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
             pure new
+    if new.size != 1 then
+      if let some a := wordLit? w.pc then
+        let n := (← get).opens.getD a 0 + 1
+        modify fun s => { s with opens := s.opens.insert a n, due := if s.summ then none else some a }
+        loopStat.modify fun s => { s with opens := max s.opens n }
     allPaths finish new
 
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
@@ -635,7 +642,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopUsed.set false
+  codeCache.set {}; loopStat.set {}; asked.set {}
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -1764,7 +1771,7 @@ where
   /-- Byte `j` of contents that a loop has filled, for any `j`: it is in the filled part or not. -/
   solveFilled (g : MVarId) (depth : Nat) : X Unit := do
     let gs ← script g (← `(tactic| (simp only [Mm.get, fill, gen_one, Size.bytes, getD_flat, flat_len, getD_append, getD_slice, getD_take, getD_drop, getD_bytes,
-      getD_replicate, getD_map, List.length_replicate, List.length_map, List.length_take, List.length_drop, List.length_append]; skip)))
+      getD_replicate, getD_map_range, getD_map, List.length_replicate, List.length_range, List.length_map, List.length_take, List.length_drop, List.length_append]; skip)))
     for g in gs do byCondition g depth
   byCondition (g : MVarId) (depth : Nat) (fuel : Nat := 64) : X Unit := g.withContext do
     let ty ← instantiateMVars (← g.getType)
@@ -1894,13 +1901,17 @@ elab "a64_run" : tactic => do
         | some gs => for g in gs do last g
         | none => failed.restore; throw ex
     let saved ← Meta.saveState
-    let (_, st) ← try ((runAll finish g).run cx).run { summ := true } catch ex => do
-      -- what a summary leaves open may be closed for each number of iterations alone
-      unless ← loopUsed.get do throw ex
-      a64Log fun _ => return s!"without loop summaries, since: {← ex.toMessageData.toString}"
+    let (_, st) ← try ((runAll finish g).run cx).run {} catch ex => do
+      -- an unknown number of iterations, or one that this path could not count: once more with loop summaries
+      unless (← loopStat.get).opens ≥ 2 || (← loopStat.get).trials ≥ 1 do throw ex
+      a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
+      -- threads of the first run stop at their next step
+      cx.failed.modify (·.or (some ex))
       saved.restore
       let cx ← unsafe mkCx imgE
-      ((runAll finish g).run cx).run {}
+      ((runAll finish g).run cx).run { summ := true }
+    let ls ← loopStat.get
+    logInfo m!"loops: {ls.used.length} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
     let t1 ← IO.monoMsNow
     if (← IO.getEnv "A64STAT").isSome then
       IO.eprintln s!"steps {st.steps} splits {st.paths} omega {st.omegas} ms {t1 - t0}"

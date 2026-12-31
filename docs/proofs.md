@@ -25,7 +25,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 16 example functions
+python3 examples/functions/run.py                    # all 20 example functions
 ```
 
 ## How it works
@@ -35,7 +35,7 @@ python3 examples/functions/run.py                    # all 16 example functions
 2. `Rules.lean`: one lemma per instruction form about `WP`, proved once from the machine model.
 3. `Exec.lean`, `Drive.lean`: a tactic that applies the lemmas from the entry to the return address. It keeps values in a
    linear normal form, shows each access to be inside a segment with `omega`, and splits the path at a condition that the
-   facts don't decide. Loops are unrolled, so only loops whose end follows from the facts and the path are possible. What the
+   facts don't decide. A loop with a literal number of iterations is unrolled, and so is any loop that `LoopTac.lean` (below) can't summarise. What the
    conditions of a loop say about its counter is kept as one lower and one upper bound. After a split, each path is a theorem of its own.
    Registers are 64-bit words. A 32-bit result is `x.setWidth 64`, and the unknown bits above a small argument stay a variable of their own.
 4. `Main.lean`: at the return address, the remaining goals are about values and lists. They are closed by unfolding
@@ -52,6 +52,16 @@ python3 examples/functions/run.py                    # all 16 example functions
    contract and proves `¬ MeetsContract ..` by running it in the kernel.
 9. `Chunks.lean`: `refute_contract_with` takes a given input. Every 250 steps the state is written out as numbers and a list of the bytes
    written, and each piece is a lemma of its own, with every instruction decoded once. A run of 9,564 steps takes 2 minutes.
+10. `Loop.lean`, `LoopTac.lean`: loops whose number of iterations is an unknown word. The only induction is the lemma `count_up`: if one iteration
+   leads from index `i` to `i + 1` or out of the loop, for every `i`, then the state at the start is fine. That `i + 1` doesn't wrap is
+   proved in the iteration, so the loop also ends. Trial runs of one iteration, which are thrown away, suggest what to claim at the head of
+   the loop: registers that grow by a constant per iteration, as 64-bit words or in their lower part with 0 or anything above it, other registers that can hold
+   anything, at most one store per segment and iteration, each next to the last one, and bounds on `i` read off the condition to stay in the
+   loop. `fill off n g f` describes what such a loop has stored: `n` bytes from `off` on are a function `g` of the index, the others are as before.
+   If a bound is missing and a register of the loop is shifted by an unknown small word, the path is split on that word first (`stamp_run`).
+   A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
+   last resort: loops are unrolled first. The proof starts again with summaries if that fails, or as soon as a path comes back to a loop whose exit was open, that has
+   a summary and that nothing bounds by 64 iterations; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -84,8 +94,13 @@ inputs written by hand; like the contracts it is not in this repository.
 
 ## Limits
 
-- Loops need a bound that follows from the contract and are unrolled, one path per count. Several consecutive loops with
-  independent counts up to 64 or more exceed the 5 minutes. There is no loop invariant.
+- A loop with an unknown number of iterations has a summary if its registers and stores have the shape described above, it stays inside a
+  stretch of at most 64 instructions, calls nothing, leaves the exclusive monitor alone, and is left by a comparison that is linear in the index.
+  Fills, copies and bytewise changes in place are of this kind (`number_bytes`, `take_inverted`, `keep_bits`, for buffers of any length). There is no summary for a
+  value that is built up over the iterations (a sum, a checksum), for a loop that data ends (a search for a terminator), for several stores to one
+  segment in one iteration (STP too), or for a load of what the same loop has stored. A contract about stored values wider than a byte was not tried.
+- Loops without a summary need a bound that follows from the contract and are unrolled, one path per count. Several consecutive ones with
+  independent counts up to 64 or more exceed the 5 minutes.
 - A result that depends on more than 24 input bits through a table or a mix of sums and bit operations stays open.
 - Tables at an index that isn't bounded, for example by a first table, are not supported.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.

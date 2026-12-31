@@ -9,7 +9,7 @@ ARM2Lean checks small compiled AArch64 functions against register contracts in L
 | Do linked ARM64 and RV32IM instructions return the same specified value for every input? | [100/100 pairs](campaign/instructions.tsv) across six families |
 | Can I start from a Rattle source file? | [10 functions from eight files](campaign/examples/linked_median.lean) compiled through Rattle2Rust and proved on both targets |
 | Do the extra compiled C expressions match their specifications? | 50/50 AArch64 cases checked in Lean |
-| Can whole functions be proved without a hand-written proof? | [16/16 examples](examples/functions) with loops, memory, stack use and calls, each from its ELF, signature and contract ([how](docs/proofs.md)) |
+| Can whole functions be proved without a hand-written proof? | [20/20 examples](examples/functions) with loops, memory, stack use and calls, each from its ELF, signature and contract ([how](docs/proofs.md)) |
 | Does a compiled loop terminate and preserve memory? | [Portable.sum](bridge/SumRV.lean) pairs linked ARM64 C and RV32IM Rust loops for arbitrary 32-bit counts |
 
 [Read a complete proof](campaign/examples/linked_pwm_us.lean). The final statements specify the entry addresses, machine words and data. Lean proves each execution returns the contract value, then derives equality. All 200 links from instructions to expressions use only standard Lean axioms. The final contract proofs for 99 of the 100 pairs also use Lean’s native bit-vector certificate checker.
