@@ -1768,6 +1768,7 @@ where
             gs ← gs.flatMapM fun g => simpWith `mout1 (`(tactic| simp only [getD_append, getD_slice, getD_take, getD_drop, getD_replicate, getD_map_range, bytes_length, List.length_cons, List.length_nil, List.length_map, List.length_range, List.getD_cons_zero, List.getD_cons_succ, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLT, ↓reduceIte])) g
             gs ← gs.flatMapM fun g => simpWith `mout2 (`(tactic| simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, getD_map_range, a64_val, bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])) g
             for g in gs do solveValue g depth
+          g2.withContext <| checkK s!"byte {o}" (← instantiateMVars gm)
           all := mkAppN (mkConst ``all_next) #[F, mkNatLit a, mkNatLit o, all, ← instantiateMVars gm]
         return (all, F)
       let p ← gr.withContext <| return mkAnd (leE (mkNatLit a) (mkFVar j)) (← mkAppM ``LT.lt #[mkFVar j, mkNatLit b])
@@ -1794,7 +1795,10 @@ where
         return m.mvarId!
       c2 := c'
     gr ← rwSplice gr
-    if hasFill c2 then return ← solveFilled gr depth
+    if hasFill c2 then
+      solveFilled gr depth
+      gr.withContext <| checkK "filled region" (mkMVar gr)
+      return
     let gs ← script gr (← `(tactic| ((try simp only [Mm.get]); (try simp only [List.getD_cons_zero, List.getD_cons_succ, getD_flat, getD_append, getD_slice, getD_take, getD_drop, getD_map_range, List.length_reverse, bytes_length]); first | rfl | skip)))
     for g in gs do solveValue g depth
 
@@ -1854,8 +1858,9 @@ where
     guard (j.isFVar && j == j' && lo < hi && hi ≤ lo + 8)
     return (j, lo, hi)
   /-- An equation of bytes that may name the same elements by different indices. -/
-  leaf (g : MVarId) (depth : Nat) : X Unit := do
-    let g ← oneIndex (← clean g)
+  leaf (g0 : MVarId) (depth : Nat) : X Unit := do
+    let g ← oneIndex (← clean g0)
+    g0.withContext <| checkK "one name for an index" (mkMVar g0)
     g.withContext do
       if let some (_, a, b) := (← instantiateMVars (← g.getType)).eq? then
         if let (some h, _) ← (sameIndex a b).run #[] then g.assign h; return
@@ -1953,6 +1958,7 @@ elab "a64_run" : tactic => do
         return ← g.withContext do g.assign (← mkFalseElim (← g.getType) h)
       let (gs, _) ← Elab.runTactic g (← `(tactic| a64_last))
       unless gs.isEmpty do throwError "open goals"
+      g.withContext <| checkK "goals at the return address" (mkMVar g)
      for g in gs do
       let saved ← Meta.saveState
       try last g catch ex =>
