@@ -1087,7 +1087,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
   return out
 
 /-- The negation of a condition of the node graph, when an upper bound of one side excludes it. -/
-partial def refute (st : TSt) (ub : Array (Option (Nat × Expr))) (i : Nat) : MetaM (Option Expr) := do
+partial def ubRefute (st : TSt) (ub : Array (Option (Nat × Expr))) (i : Nat) : MetaM (Option Expr) := do
   let n := st.nodes[i]!
   let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let lit (j : Nat) : Option Nat := match st.nodes[j]!.k with | .lit k => some k | _ => none
@@ -1104,11 +1104,11 @@ partial def refute (st : TSt) (ub : Array (Option (Nat × Expr))) (i : Nat) : Me
     return some (mkExpectedPropHint (mkAppN (mkConst ``not_lt_of_ub) #[mkNatLit c, mkNatLit u, st.nodes[n.args[1]!]!.e, rflB, h]) (mkNot n.e))
   | .pand =>
     let p := st.nodes[n.args[0]!]!.e; let q := st.nodes[n.args[1]!]!.e
-    if let some h ← refute st ub n.args[0]! then return some (mkApp3 (mkConst ``no_and_l) p q h)
-    if let some h ← refute st ub n.args[1]! then return some (mkApp3 (mkConst ``no_and_r) p q h)
+    if let some h ← ubRefute st ub n.args[0]! then return some (mkApp3 (mkConst ``no_and_l) p q h)
+    if let some h ← ubRefute st ub n.args[1]! then return some (mkApp3 (mkConst ``no_and_r) p q h)
     return none
   | .pfalse => return some (mkConst ``not_false)
-  | .same => return (← refute st ub n.args[0]!).map fun h => mkExpectedPropHint h (mkNot n.e)
+  | .same => return (← ubRefute st ub n.args[0]!).map fun h => mkExpectedPropHint h (mkNot n.e)
   | _ => return none
 
 /-- An upper bound of the number `t` with the proof of `t ≤ U`, from the bounds of its parts: the facts of the context that bound
@@ -1180,7 +1180,7 @@ def numberUpper (t : Expr) : MetaM (Option (Nat × Expr)) := do
           match arg 1, arg 2 with
           | some (u, ha), some (v, hb) => do
             let args := n.e.getAppArgs
-            match ← refute st ub n.args[0]! with
+            match ← ubRefute st ub n.args[0]! with
             | some hc => le v (mkAppN (mkConst ``ub_ite_no) #[args[1]!, args[2]!, args[3]!, args[4]!, mkNatLit v, mkExpectedPropHint hc (mkNot args[1]!), hb])
             | none => le (max u v) (mkAppN (mkConst ``ub_ite) #[args[1]!, args[2]!, args[3]!, args[4]!, mkNatLit u, mkNatLit v, ha, hb])
           | _, _ => pure none
