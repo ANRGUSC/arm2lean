@@ -1,5 +1,5 @@
 """The proof tool: a theorem about no input doesn't count, limits are enforced, the image is compared with the ELF."""
-import json, pathlib, re, shutil, subprocess, sys, tempfile, unittest
+import hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -71,7 +71,7 @@ macro (priority := high) "prove_contract" : tactic => `(tactic| exact (no).elim)
                 self.assertEqual((rc, row['label'], row['cause']), (1, 'inconclusive', core.REFUSED), out)
                 self.assertIn(why, out)
 
-    def globals_tool(self, elf, t, more=''):
+    def globals_tool(self, elf, t, more='', *args):
         """The tool on a function without parameters that must return 5. Returns the row and the output."""
         (t / 's.json').write_text('{"params": [], "returns": "u32"}')
         (t / 'c.lean').write_text(f"""import CC2Lean
@@ -85,7 +85,7 @@ def contract : Contract := ⟨pre, post⟩
 end g
 {more}""")
         r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
-                            '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                            '--name', 'g.contract', '--out', t, *args], cwd=ROOT, capture_output=True, text=True)
         last = r.stdout.strip().split('\n')[-1]
         return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
 
@@ -149,6 +149,81 @@ end Proof.Image
                     got, o, _ = judge([(mod, 'Proof.Image.t')] + own)
                     self.assertEqual(got[0][:4], (claim, 'data', 'conditional', why), o)
                     self.assertEqual(got[1][2], 'start-data', o)  # the tool's own theorem beside it is judged as before
+
+    def test_start_data_with_a_given_witness(self):
+        """An input that the caller names instead of one that Lean looks for: the witness beside the start data is then a term
+        written by the driver, in a module of its own with other imports. That is how every cohort row gets its witness."""
+        for elf in ('globals/once_at_start', 'startdata/next_step'):
+            with self.subTest(elf), tempfile.TemporaryDirectory() as t:
+                t = pathlib.Path(t)
+                row, out = self.globals_tool(ROOT / f'tests/fixtures/{elf}.elf', t, '', '--witness', '{"scalars": [], "regions": []}')
+                self.assertEqual((row['label'], row['claim'], row['callable']), ('start-data', 'meets start data', True), out)
+                self.assertNotIn('start', row)
+                text = (t / 'Proof/Image_callable.lean').read_text()
+                self.assertIn('CallableStartData image startData', text)
+                self.assertNotIn('callable_contract', text)  # no search took part
+
+    def test_start_data_in_a_row(self):
+        """The row driver, bench/prove.py, on a cohort of one function that is written here: `add_pace` adds a global with a start
+        value to its argument and then changes it. The driver takes the witness from the sample file, as for every cohort row. The
+        row is `start-data`, and the totals keep the class apart from `unconditional`."""
+        try:
+            import unicorn  # noqa: F401  (tools/cohort/calls.py lays out the call of a sample with it)
+        except ImportError:
+            if os.environ.get('CI'):
+                raise
+            self.skipTest('needs unicorn')
+        elf = ROOT / 'tests/fixtures/startdata/add_pace.elf'
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            con = t / 'cohort/contracts/fixture/F01'
+            for d in (con, t / 'cohort/samples', t / 'evidence', t / 'work/F01'):
+                d.mkdir(parents=True)
+            (t / 'cohort/fixture.json').write_text(json.dumps({'cohort': 'one function of tests/fixtures/startdata', 'functions': [{'id': 'F01'}]}))
+            (con / 'contract.json').write_text('{"params": [{"kind": "u32"}], "returns": "u32"}')
+            (con / 'Contract.lean').write_text("""import CC2Lean
+open CC2Lean
+namespace F01
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [_], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [x], [] => o.ret.toNat == (x.toNat + 5) % 2 ^ 32
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+end F01
+""")
+            (t / 'cohort/samples/F01.bin').write_bytes(b''.join(struct.pack('<Q', 0x1234 + 77 * k) for k in range(200)))
+            shutil.copy(elf, t / 'work/F01/image.elf')
+            (t / 'evidence/manifest-fixture.json').write_text(json.dumps({'images': {'F01': {'elf_sha256': hashlib.sha256(elf.read_bytes()).hexdigest()}}}))
+            env = dict(os.environ, CC2LEAN_COHORT=str(t / 'cohort'), CC2LEAN_SIDE='fixture', ARM2LEAN_EVIDENCE=str(t / 'evidence'),
+                       ARM2LEAN_WORK=str(t / 'work'))
+            env.pop('CC2LEAN_COUNTEREXAMPLES', None)
+            r = subprocess.run([sys.executable, ROOT / 'bench/prove.py', 'F01'], cwd=ROOT, capture_output=True, text=True, env=env)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            proofs = t / 'work/proofs/F01'
+            for f in [proofs / 'messages.txt', proofs / 'error.txt', *sorted(proofs.glob('Cohort/A64/*.out'))]:
+                out += f'\n--- {f.name}\n{f.read_text()}' if f.exists() else ''
+            got = json.loads((t / 'evidence/proofs-fixture.json').read_text())
+            row, total = got['functions']['F01'], got['totals']
+            self.assertEqual((row['label'], row.get('claim'), row.get('callable'), row.get('writable_data'), bool(row.get('any_data'))),
+                             ('start-data', 'meets start data', True, True, True), out)
+            self.assertNotIn('start', row)
+            self.assertEqual(set(row['axioms']) - core.AXIOMS, set())
+            self.assertEqual((total['start_data'], total['measure4_unconditional'], total['measure6_samples_accepted'], total['conditional']),
+                             (1, 0, 0, 0))
+            text = (proofs / 'Cohort/A64/F01_callable.lean').read_text()
+            self.assertIn('CallableStartData image startData', text)
+            self.assertIn('0x1234#64', text)  # the input of the first sample: all of them are as small
+            self.assertNotIn('callable_contract', text)
+            # the scorecard row: three separate numbers, and no sample counts for a theorem with a premise
+            r = subprocess.run([sys.executable, ROOT / 'bench/row.py', '--commit', '0' * 40, '--side', 'fixture', '--out', t / 'row.json'],
+                               cwd=ROOT, capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            card = json.loads((t / 'row.json').read_text())
+            self.assertEqual(card['classes'], {'unconditional': 0, 'start_data': 1, 'contradicted': 0})
+            self.assertEqual((card['functions']['F01']['label'], card['functions']['F01']['admitted']), ('start-data', 0))
 
     def test_start_data_with_bytes_outside_the_sections(self):
         """`one_more` reaches two objects in two sections, three bytes apart, and the importer joins them into one range. Those three
