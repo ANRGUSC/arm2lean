@@ -57,20 +57,82 @@ void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
 }
 /* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
-/* rounds that only the contract bounds: the first digit behind the point that is not 0, of a fraction of 128 bits, as a mark from a table. Each round
-   multiplies two words by ten, with a carry from the lower to the upper one. What is left of the fraction stays in place */
-static const uint8_t marks[11] = {97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117};
-uint32_t first_digit(uint64_t *f) {
-    uint64_t lo = f[0], hi = f[1], digit;
-    do {
-        __uint128_t a = (__uint128_t)lo * 10, b = (__uint128_t)hi * 10 + (uint64_t)(a >> 64);
-        lo = (uint64_t)a; hi = (uint64_t)b; digit = (uint64_t)(b >> 64);
-    } while (!digit);
-    f[0] = lo; f[1] = hi;
-    return marks[digit];
-}
 /* loops under a precondition that is recursive too, short enough to be unrolled: the first of 4 bytes that is not 0; how often x is halved until it is
    at most 5; ones at the low end of a byte */
 uint32_t first_used(const uint8_t *p) { uint32_t k = 0; while (!p[k]) k++; return p[k]; }
 uint32_t halvings(uint32_t x) { uint32_t k = 0; while (x > 5) { x >>= 1; k++; } return k; }
 uint32_t low_ones(uint8_t x) { uint32_t k = 0; while (x & 1) { x >>= 1; k++; } return k; }
+
+/* rounds that only the precondition bounds. The next eight functions and their contracts in words were written by an author who had a general
+   description of the rule only; the last two are controls that need no such rule */
+/* Board game: redraw until the top three bits name a face of a die (0..5). */
+uint32_t dice_reroll(uint32_t seed)
+{
+    while ((seed >> 29) >= 6u)
+        seed = seed * 1664525u + 1013904223u;
+    return (seed >> 29) + 1u;
+}
+/* Tiling: cut the largest square off a w by h floor until a square is left. */
+uint32_t tile_square(uint32_t w, uint32_t h)
+{
+    while (w != h) {
+        if (w > h)
+            w -= h;
+        else
+            h -= w;
+    }
+    return w;
+}
+/* Knitting: each row's stitch is the xor of its two neighbours in the row
+   below; stop at the first row whose pattern touches an edge of the scarf. */
+uint64_t scarf_rows(uint64_t row)
+{
+    while ((row & 0x8000000000000001ull) == 0)
+        row = (row << 1) ^ (row >> 1);
+    return row;
+}
+/* Garden pond, in microlitres: each day an eighth is lost and rain is added;
+   count the days in *days until the level is below 5000 litres. */
+uint64_t pond_days(uint64_t level, uint32_t rain, uint32_t *days)
+{
+    while (level >= 5000000000ull) {
+        level = level - (level >> 3) + rain;
+        *days += 1u;
+    }
+    return level;
+}
+/* Ball over a cliff edge: height h and upward speed v, both two's complement;
+   return the speed at the first tick where the height is negative. */
+uint32_t ball_drop(uint32_t h, uint32_t v)
+{
+    while ((h >> 31) == 0) {
+        v -= 10u;
+        h += v;
+    }
+    return v;
+}
+/* Cave echo: loudness is scaled by gain/256 at each return; count the
+   returns until the loudness is below the hearing floor. */
+uint32_t echo_count(uint32_t loud, uint32_t gain, uint32_t floor_)
+{
+    uint32_t n = 0;
+    while (loud >= floor_) {
+        loud = (loud * gain) >> 8;
+        n++;
+    }
+    return n;
+}
+/* Control: peel set bits off the low end. */
+uint32_t ctl_peel(uint32_t x)
+{
+    while (x & 1u)
+        x >>= 1;
+    return x;
+}
+/* Control: put 5-cent coins in a meter until the price is covered. */
+uint32_t ctl_coins(uint32_t paid, uint32_t price)
+{
+    while (paid < price)
+        paid += 5u;
+    return paid;
+}

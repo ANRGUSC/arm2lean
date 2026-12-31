@@ -5,8 +5,9 @@ A contract that walks through rounds, evaluated as far as a path has come.
 Some contracts say what a loop does by a recursive definition: a state, a step, and a test whether to go on. The code computes the same step in
 its own words, round after round. Unfolded, such a contract is one term with all its rounds nested, and no normal form compares that with the
 values of the code. Here it is evaluated from the outside in instead, and only as far as the facts of the path decide it:
-- a conditional between cases is replaced by one of them if the facts decide its condition. If not, it stays whole, and nothing inside it is
-  looked at: the rounds that the path hasn't seen are never unfolded.
+- a conditional between cases, or an `or` in front of later rounds, is replaced by one side if the facts decide its condition. If not, and the
+  other side goes on to later rounds (it mentions a recursive definition), it stays whole, and nothing inside it is looked at: the rounds that the
+  path hasn't seen are never unfolded.
 - a number that the contract computes is replaced by the word of the code that has the same value. Which word that is, is guessed: both are
   computed on a few made-up inputs. The guess is then proved, as a closed theorem about one round: words from the round before are plain
   unknowns in it, and what a name of this round stands for is a hypothesis. All rounds and all ways out of the loop use that theorem.
@@ -26,6 +27,10 @@ theorem Held.out {p : Prop} (h : Held p) : p := h
 theorem Held.step {p q : Prop} (h : Held p) (e : p = q) : Held q := e ▸ h
 theorem case_yes {α : Sort u} {c : Prop} {d : Decidable c} (a b : α) (h : c = True) : (if c then a else b) = a := by subst h; simp
 theorem case_no {α : Sort u} {c : Prop} {d : Decidable c} (a b : α) (h : c = False) : (if c then a else b) = b := by subst h; simp
+theorem or_yes (a b : Bool) (h : (a = true) = True) : (a || b) = true := by simp [of_eq_true h]
+theorem or_no (a b : Bool) (h : (a = true) = False) : (a || b) = b := by cases a <;> simp_all
+theorem Or_yes (a b : Prop) (h : a = True) : (a ∨ b) = True := by subst h; simp
+theorem Or_no (a b : Prop) (h : a = False) : (a ∨ b) = b := by subst h; simp
 
 namespace Rounds
 
@@ -37,6 +42,8 @@ structure Walk where
   decide : Expr → MetaM (Option (Bool × Expr))
   /-- a proof of an equation between numbers, whose variables are all that the context has -/
   prove : Expr → MetaM (Option Expr)
+  /-- recursive definitions of the contract: what mentions one speaks of later rounds -/
+  later : NameSet
   simp : Simp.Context
   procs : Simp.SimprocsArray
   /-- a line for a trace -/
@@ -189,7 +196,7 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
 /-- Numbers of a contract that may be the value of a word. -/
 def isNumber (e : Expr) : Bool :=
   e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HMul.hMul 6 || e.isAppOfArity ``HMod.hMod 6 || e.isAppOfArity ``HDiv.hDiv 6 || e.isAppOfArity ``HSub.hSub 6 ||
-  e.isAppOfArity ``HXor.hXor 6 || e.isAppOfArity ``HAnd.hAnd 6 || e.isAppOfArity ``HOr.hOr 6 || e.isAppOfArity ``HShiftRight.hShiftRight 6
+  e.isAppOfArity ``HXor.hXor 6 || e.isAppOfArity ``HAnd.hAnd 6 || e.isAppOfArity ``HOr.hOr 6 || e.isAppOfArity ``HShiftRight.hShiftRight 6 || e.isAppOfArity ``ite 5
 
 /-- A statement of a contract, evaluated as far as the facts go. Also the words that numbers were replaced by. -/
 def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
@@ -206,28 +213,49 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
   let stuck ← IO.mkRef ({} : Std.HashSet Expr)
   let asked ← IO.mkRef ({} : Std.HashMap Expr (Option (Bool × Expr)))
   let base := Simp.mkDefaultMethodsCore cx.procs
+  let later (e : Expr) : Bool := (e.find? fun t => t.isConst && cx.later.contains t.constName!).isSome
   let simple (α : Expr) : Bool := α.isConstOf ``Nat || α.isAppOf ``BitVec || α.isConstOf ``Int
+  -- whether a condition holds, with a proof of `c = True` or `c = False`
+  let settle (c : Expr) : SimpM (Option (Bool × Expr)) := do
+    let r ← Simp.simp c
+    if r.expr.isConstOf ``True then return some (true, ← r.getProof)
+    if r.expr.isConstOf ``False then return some (false, ← r.getProof)
+    let h? ← match (← asked.get)[r.expr]? with
+      | some h? => pure h?
+      | none => do
+        let h? ← cx.decide r.expr
+        cx.log fun _ => return s!"condition {← ppExpr r.expr}: {h?.map (·.1)}"
+        asked.modify (·.insert r.expr h?)
+        pure h?
+    h?.mapM fun (b, h) => do return (b, ← mkEqTrans (← r.getProof) h)
+  let whole (e : Expr) : SimpM Simp.Step := do
+    stuck.modify (·.insert e)
+    return .done { expr := e }
   let pre (e : Expr) : SimpM Simp.Step := do
-    if e.isAppOfArity ``ite 5 && !e.hasLooseBVars then
-      let #[α, c, d, a, b] := e.getAppArgs | return .continue
-      unless simple α do
-        let r ← Simp.simp c
-        let ans? ← if r.expr.isConstOf ``True then pure (some (true, ← r.getProof)) else if r.expr.isConstOf ``False then pure (some (false, ← r.getProof)) else do
-          let h? ← match (← asked.get)[r.expr]? with
-            | some h? => pure h?
-            | none => do
-              let h? ← cx.decide r.expr
-              cx.log fun _ => return s!"condition {← ppExpr r.expr}: {h?.map (·.1)}"
-              asked.modify (·.insert r.expr h?)
-              pure h?
-          h?.mapM fun (b, h) => do return (b, ← mkEqTrans (← r.getProof) h)
+    if e.hasLooseBVars then return ← base.pre e
+    match e.getAppFnArgs with
+    | (``ite, #[α, c, d, a, b]) =>
+      let rounds := later a || later b
+      if rounds || !simple α then
         let us := e.getAppFn.constLevels!
-        match ans? with
+        match ← settle c with
         | some (true, h) => return .visit { expr := a, proof? := some (mkAppN (mkConst ``case_yes us) #[α, c, d, a, b, h]) }
         | some (false, h) => return .visit { expr := b, proof? := some (mkAppN (mkConst ``case_no us) #[α, c, d, a, b, h]) }
-        | none =>
-          stuck.modify (·.insert e)
-          return .done { expr := e }
+        | none => if rounds then return ← whole e
+    -- `a || later rounds`
+    | (``or, #[a, b]) =>
+      if later b then
+        match ← settle (← mkEq a (mkConst ``true)) with
+        | some (true, h) => return .done { expr := mkConst ``true, proof? := some (mkApp3 (mkConst ``or_yes) a b h) }
+        | some (false, h) => return .visit { expr := b, proof? := some (mkApp3 (mkConst ``or_no) a b h) }
+        | none => return ← whole e
+    | (``Or, #[a, b]) =>
+      if later b then
+        match ← settle a with
+        | some (true, h) => return .done { expr := mkConst ``True, proof? := some (mkApp3 (mkConst ``Or_yes) a b h) }
+        | some (false, h) => return .visit { expr := b, proof? := some (mkApp3 (mkConst ``Or_no) a b h) }
+        | none => return ← whole e
+    | _ => pure ()
     base.pre e
   let logic : List Name := [``and, ``or, ``not, ``And, ``Or, ``Not, ``Eq]
   let post (e : Expr) : SimpM Simp.Step := do
@@ -237,7 +265,7 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
       if e.isApp && !(e.getAppFn.constName?.any logic.contains) && e.getAppArgs.any st.contains then
         stuck.modify (·.insert e)
         return .done { expr := e }
-    if isNumber e && e.hasFVar && !e.hasLooseBVars && (e.getArg! 2).isConstOf ``Nat then
+    if isNumber e && e.hasFVar && !e.hasLooseBVars && (e.getArg! (if e.isAppOf ``ite then 0 else 2)).isConstOf ``Nat then
       let v? ← values xs vals e
       cx.log fun _ => return s!"number {← ppExpr e}: {v?.map fun v => words.contains v}"
       if let some v := v? then

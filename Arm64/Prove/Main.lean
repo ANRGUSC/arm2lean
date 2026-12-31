@@ -2073,7 +2073,7 @@ def roundsMayHelp : TacticM Bool := do
   g.withContext do
     let v ← getConstInfoDefn w.Q.getAppArgs[2]!.constName!
     let some pre := v.value.getAppArgs[0]!.constName? | return false
-    unless ← recursive (← ownDefs pre) do return false
+    if (← recursive (← ownDefs pre)).isEmpty then return false
     let cx ← unsafe mkCx (← inferType (← findOk w.E)).getAppArgs[1]!
     (anyLoop.run cx).run' {}
 
@@ -2096,32 +2096,36 @@ def roundsRun : TacticM Unit := do
   replaceMainGoal [g]
   a64Run .rounds
 
-/-- Seconds that the way without rounds has first, for a function that the run by rounds may help. Every other function has no such limit. -/
-def oldWay : Nat := 40
-/-- The same for memory in MB: about half of what a proof may use. -/
+/-- Memory in MB for the first try without rounds, about half of what a proof may use, and for the run by rounds. -/
 def oldWayMB : Nat := 3000
+def roundsMB : Nat := 5000
 /-- Every proof with such a limit says so in its messages. -/
 def budgetNote : String := "recursive precondition and a loop: the proof without rounds had a limit"
 
-/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, for `oldWay` seconds and
-up to `oldWayMB`. If the run by rounds
-fails after that, it is tried like every other again, in the time that is left. -/
+/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, but for `a64.beforeRounds` seconds and up
+to `oldWayMB` at most. If that fails, the run by rounds has `a64.rounds` seconds. If this fails as well and the first try was cut off, it is tried like
+every other again, without a limit of its own. -/
 def a64Go (mode : RunMode) : TacticM Unit := do
   let old : TacticM Unit := do
     evalTactic (← `(tactic| a64_pre))
     a64Run mode
   unless mode != .summaries && (← roundsMayHelp) do return ← old
   let saved ← saveState
-  let .error ex ← withBudget oldWay oldWayMB budgetNote old | return
+  let opts ← getOptions
+  let .error ex ← withBudget (a64.beforeRounds.get opts) oldWayMB budgetNote old | return
   let why ← ex.toMessageData.toString
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
   saved.restore
-  let note : TacticM Unit := logInfo m!"{budgetNote} {if ex.isInterrupt then "and was cut off" else "and failed"}"
-  try roundsRun; note; logInfo m!"proved by rounds" catch ex' =>
+  let how := m!"{budgetNote} {if ex.isInterrupt then "and was cut off" else "and failed"}"
+  match ← withBudget (a64.rounds.get opts) roundsMB "the run by rounds had a limit" roundsRun with
+  | .ok _ => logInfo how; logInfo "proved by rounds"
+  | .error ex' =>
     a64Log fun _ => return s!"{← IO.monoMsNow} rounds: failed: {← ex'.toMessageData.toString}"
     saved.restore
     resetRun
-    if ex.isInterrupt then old else throw ex
+    unless ex.isInterrupt do throw ex
+    old
+    logInfo m!"{how}, the run by rounds failed, and the proof without rounds was started again"
 
 elab "a64_go" : tactic => a64Go .all
 elab "a64_go_early" : tactic => a64Go .early

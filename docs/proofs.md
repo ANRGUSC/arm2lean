@@ -156,8 +156,8 @@ python3 examples/functions/run.py                    # all 31 example functions
    precondition is `False`, which ends the loop. At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only.
    `Rounds.lean` knows nothing of the machine.
    This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. Such a function
-   is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, and if this fails too and the first one was cut off, it is tried like every other again in the time that is
-   left. The messages of the proof say which way it went. All other functions have no such limit and run as before. Examples: `first_digit` (by rounds), `first_used`, `halvings`, `low_ones` (same kind, proved without).
+   is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, for 90 s or up to 5000 MB. If this fails too and the first one was cut off, it is tried like every other again, in the
+   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have no such limit and run as before. Examples: `first_digit` (by rounds), `first_used`, `halvings`, `low_ones` (same kind, proved without).
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -207,7 +207,9 @@ inputs written by hand; like the contracts it is not in this repository.
   other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
 - A contract that walks through rounds: the numbers that it computes must be values of words that the code holds (up to 64 bits). A state of 128 bits that the contract
   keeps as one number is not split into two words. Names forget how a value was computed, except for a small upper bound, so a path whose condition needs that is kept and may leave a goal open.
-  A function that needs more than 40 s without rounds, has a recursive precondition and a loop, and fails by rounds has that much less time. At most 64 rounds.
+  At most 64 rounds. What the order costs a function with a recursive precondition and a loop: if rounds don't prove it and it needs more than 40 s without them, up to 130 s are gone
+  before that proof starts again, so one of more than about 155 s is lost. A cut run gives most of its memory back, not all: in one trace the second try started at 2.1 GB instead of 1.5 GB.
+  If the image has writable data, the claim for any start data and the claim with the start data each take these steps, and what is put off to a last attempt gets what is left.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
   size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.
