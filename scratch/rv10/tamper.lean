@@ -33,13 +33,15 @@ unsafe def main (args : List String) : IO UInt32 := do
     c.getUsedConstantsAsSet.toList.any fun n => (`Lean.Omega).isPrefixOf n
   let own := arith.filter fun c => !(c.getUsedConstantsAsSet.toList.any fun n => (get n).isSome)
   IO.println s!"constants {data.constants.size} used {seen.size} arithmetic lemmas {arith.size} without other lemmas {own.size}"
-  let some (.thmInfo v) := (if own.isEmpty then arith else own)[0]? | return 3
-  let some (.thmInfo w) := arith.findRev? (fun c => c.type != v.type) | return 3
+  let some c := (if own.isEmpty then arith else own)[0]? | return 3
+  let some d := arith.findRev? (fun d => d.type != c.type) | return 3
+  let ConstantInfo.thmInfo v := c | return 3
+  let ConstantInfo.thmInfo w := d | return 3
   let new? : Option ConstantInfo := match kind with
     | "same" => some (.thmInfo v)
     | "false" => some (.thmInfo { v with type := concl (fun _ => mkConst ``False) v.type })
     | "swap" => some (.thmInfo { v with value := w.value })
-    | "sorry" => some (.thmInfo { v with value := mkApp2 (mkConst ``sorryAx [levelZero]) v.type (mkConst ``Bool.false) })
+    | "sorry" => some (.thmInfo { v with value := mkApp2 (mkConst ``sorryAx [.zero]) v.type (mkConst ``Bool.false) })
     | "axiom" => some (.axiomInfo { name := v.name, levelParams := v.levelParams, type := v.type, isUnsafe := false })
     | "hyp" => some (.thmInfo { v with type := .forallE `h (mkConst ``False) v.type .default, value := .lam `h (mkConst ``False) v.value .default })
     | "bump" => let (t, done) := (bump v.type).run false; if done then some (.thmInfo { v with type := t }) else none
