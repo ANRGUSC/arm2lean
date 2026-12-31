@@ -40,3 +40,5 @@ uint32_t shade_of(uint32_t level) { return level < 16384 ? shade_tab[level] : 25
 uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 8] + (code & 255)] : 7; }
 /* a signed argument: no grade below zero, a table up to 4095 points, 9 beyond */
 uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }
+/* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
+void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }

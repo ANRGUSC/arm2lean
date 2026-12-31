@@ -12,7 +12,7 @@ At the first instruction of a loop, the plan of a summary is found by trial runs
 3. The same with the invariants: they hold for `i + 1`, every access is inside its segment, and the values that are stored are functions
    of `i` and of what is known before the loop.
 The rule is the last resort: a run goes without it first. It is used when that run fails, or when a path comes back to a loop whose exit was open, the
-loop has a plan and nothing bounds its iterations by `unrollLimit`. If a step above fails, the loop is unrolled. A plan is only a guess: `startLoop` and `closeLoop` prove what they claim with `count_up`.
+loop has a plan and nothing bounds the iterations of all such loops of the path together by `unrollLimit`. If a step above fails, the loop is unrolled. A plan is only a guess: `startLoop` and `closeLoop` prove what they claim with `count_up`.
 -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
@@ -27,7 +27,8 @@ structure LoopStat where
   opens : Nat := 0
   deriving Inhabited
 initialize loopStat : IO.Ref LoopStat ← IO.mkRef {}
-/-- A loop with at most so many iterations is unrolled, one path for each, as long as that works. -/
+/-- Loops with at most so many iterations are unrolled, one path for each, as long as that works. For several loops in a row the numbers
+multiply. -/
 def unrollLimit : Nat := 64
 /-- Trial runs so far for a branch, in the run without summaries. A few are enough. -/
 initialize asked : IO.Ref (Std.HashMap Nat Nat) ← IO.mkRef {}
@@ -54,6 +55,20 @@ def lastBranch? (h : Nat) : X (Option (Nat × Nat)) := do
       if (a + d.toNat) % 2 ^ 64 == h then last := some (a, k + 1, branches)
   let some (e, n, k) := last | return none
   return if k ≤ 4 then some (e, n) else none
+
+/-- Whether the image has a loop that a summary could be about. Read off the code alone: what the threads of a run have seen so far
+depends on their timing. -/
+def anyLoop : X Bool := do
+  for c in (← read).image.code do
+    for k in [0:c.size / 4] do
+      let a := c.base.toNat + 4 * k
+      let d? := match ← peek a with
+        | some (.b d) | some (.bcond _ d) | some (.cbz _ _ _ d) | some (.tbz _ _ _ d) => some d
+        | _ => none
+      let some d := d? | continue
+      let h := (a + d.toNat) % 2 ^ 64
+      if h ≤ a && c.base.toNat ≤ h then if (← lastBranch? h).isSome then return true
+  return false
 
 /-- The loops that the goal is in: the newest hypothesis, first and last instruction. -/
 def insideLoop? (g : MVarId) : MetaM (Option (LocalDecl × Nat × Nat)) := do
@@ -237,6 +252,11 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
   let width (x : Expr) : MetaM (Option Nat) := return (← widthOf? x).filter fun w => 8 ≤ w && w ≤ 64
   match p.getAppFnArgs with
   | (``Eq, #[_, a, b]) =>
+    -- bytes before the first `b` of a list
+    if let (true, (``List.getD, #[_, l, j, _])) := (neg, a.getAppFnArgs) then
+      let some first ← idxOf? l b | return none
+      -- the index itself has the same bound: otherwise a sum with it might have wrapped
+      return some #[leE j first, leE (wordNat i) first]
     unless neg do return none
     let some w ← width a | return none
     let some T := solveFor? (bSub w a b) i w | return none
@@ -252,10 +272,16 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
     unless lin x && lin y do return none
     let before (x : Expr) := num w (linExpr (x.replace fun t => if t == iw then some (bSub w iw (litW w 1)) else none) w)
     let prev := if strict then ltE (before x) (before y) else leE (before x) (before y)
-    -- a bound on the whole index, if the condition is about its lower part
-    let whole := if w < 64 && !y.containsFVar i.fvarId! then #[leE (wordNat i) (num w y)] else #[]
+    -- a bound on the index itself: `x` may be a sum, or its lower part
+    let whole := if !y.containsFVar i.fvarId! then #[leE (wordNat i) (num w y)] else #[]
     return some (#[prev, leE (num w x) (num w y)] ++ whole)
   | _ => return none
+
+/-- A literal bound on the index above 32: from there on a summary is cheaper than the iterations. -/
+def longCount (b : Expr) : Bool :=
+  (b.find? fun e => e.isAppOfArity ``LE.le 4 && (offNat? e.appArg!).any (fun n => decide (32 ≤ n))).isSome
+where
+  offNat? (e : Expr) : Option Nat := natLit? e <|> if e.isAppOfArity ``BitVec.toNat 2 then wordLit? e.appArg! else none
 
 /-- Words that a value is shifted by, in these values. -/
 def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
@@ -270,8 +296,9 @@ def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
   return out
 
 /-- Find a plan by trial runs. The state is as before afterwards. If there is no plan because a side condition was not shown: the words
-that the registers of the loop are shifted by. A bound on a power of two is known once its exponent is. -/
-def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
+that the registers of the loop are shifted by, since a bound on a power of two is known once its exponent is, or the condition that an
+address depends on. -/
+def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Option Want) := do
   let lctx ← getLCtx
   let outer (e : Expr) (ok : Array Expr := #[]) : Bool := !e.hasMVar && !e.hasAnyFVar fun f => !lctx.contains f && !ok.contains (.fvar f)
   let goal (w : WPv) : X MVarId := return (← mkFreshExprSyntheticOpaqueMVar w.expr).mvarId!
@@ -357,11 +384,13 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
       if round == 5 then throwError "registers"
       p := { p with steps := ← steps.get }
     -- a loop whose number of iterations is a literal is unrolled
-    if decided && (← cands.get).all (!·.hasFVar) then return none
+    if decided && (← cands.get).all (!·.hasFVar) && !(← cands.get).any longCount then return none
     probing false
     let mut invs := #[]
     for b in ← cands.get do
-      let ((some _), _) ← (omegaProve (mkApp b (wordLit 0)).headBeta).run #[] | continue
+      let ((some _), _) ← (omegaProve (mkApp b (wordLit 0)).headBeta).run #[]
+        | a64Log fun _ => return s!"loop {h}: not at the start: {← ppExpr b}"
+          continue
       invs := invs.push b
     -- 3. invariants and values
     for _ in [0:invs.size + 1] do
@@ -392,21 +421,27 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
       if b.isEmpty then
         let some vs ← vals.get | throwError "no way back"
         return some { p1 with vals := vs }
+      a64Log fun _ => return s!"loop {h}: not kept by an iteration: {← b.mapM fun e => return toString (← ppExpr e)}"
       invs := invs.filter (!b.contains ·)
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
-  let wanted := (← get).want.isSome
+  let wanted := (← get).want
   saved.restore; set st
   match r with
   | .ok p =>
     if let some p := p then
       a64Log fun _ => return s!"loop {h}: steps {repr p.steps} invariants {← p.invs.mapM fun e => return toString (← ppExpr e)}"
-    return (p, #[])
+    return (p, none)
   | .error m => a64Log fun _ => return s!"loop {h}: no summary: {m}"
-                let xs ← if wanted then shiftWords (← moving.get) else pure #[]
-                -- after a split on these words there may be a plan
-                if xs.isEmpty then modify fun s => { s with hopeless := h :: s.hopeless }
-                return (none, xs)
+                let split : Option Want ← match wanted with
+                  | none => pure none
+                  | some (.cond p) => pure (if outer p then some (.cond p) else none)
+                  | some _ => do
+                    let xs ← shiftWords (← moving.get)
+                    pure (if xs.isEmpty then none else some (.vars xs))
+                -- after this split there may be a plan
+                if split.isNone then modify fun s => { s with hopeless := h :: s.hopeless }
+                return (none, split)
 
 /-- `Same` for contents that agree one by one, `hs` proves `∀ j, a.get j = b.get j`. -/
 def sameList (as bs hs : List Expr) : MetaM Expr := do
@@ -441,22 +476,22 @@ def convE (w : WPv) (r' C' hr hC h : Expr) : MetaM Expr :=
 inductive Head where
   /-- the new goal is any iteration -/
   | summary (g : MVarId)
-  /-- these words must be known first -/
-  | split (xs : Array Expr)
+  /-- this must be known first -/
+  | split (w : Want)
   | none
 
 /-- Summarise the loop at the head of which the goal is, if there is one. -/
 def startLoop (g : MVarId) (w : WPv) (h : Nat) : X Head := g.withContext do
   unless w.r.isAppOfArity ``regs 33 do return .none
   let some (last, len) ← lastBranch? h | return .none
-  if (← get).unroll.contains (h, last) || (← get).hopeless.contains h then return .none
+  if (← get).unroll.contains (h, last) || (← get).hopeless.count h ≥ 3 then return .none
   loopStat.modify fun s => { s with trials := s.trials + 1 }
   let t0 ← IO.monoMsNow
-  let (p?, xs) ← planLoop w h last len
+  let (p?, split?) ← planLoop w h last len
   let t1 ← IO.monoMsNow
   a64Log fun _ => return s!"plan {h} {last} {t1 - t0} ms"
   let some p := p? | do
-    unless xs.isEmpty do return .split xs
+    if let some x := split? then return .split x
     modify fun s => { s with unroll := (h, last) :: s.unroll }; return .none
   let cs := listElems w.C
   let act : Y MVarId := do
@@ -504,7 +539,7 @@ where
     return e
 
 /-- In the run without summaries: this path is at the head of a loop again after a condition in it was open, so the number of iterations is
-not known. Whether the loop has a summary and may take more than `unrollLimit` iterations. If not, the run goes on as before. -/
+not known. Whether the loop has a summary and may take more than `unrollLimit` iterations, alone or together with those before it. If not, the run goes on as before. -/
 def summaryDue (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   let some b := (← get).due | return false
   let some (last, len) ← lastBranch? h | return false
@@ -514,10 +549,22 @@ def summaryDue (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   if n ≥ 4 then return false
   asked.modify (·.insert b (n + 1))
   loopStat.modify fun s => { s with trials := s.trials + 1 }
-  let (some p, _) ← planLoop w h last len | return false
+  let p ← match ← planLoop w h last len with
+    | (some p, _) => pure p
+    | (none, some (.vars _)) => return true
+    | _ => return false
+  let before := ((← get).passed.filter (·.1 != b)).foldl (fun k x => k * x.2) 1
   for v in p.invs do
     let (``LE.le, #[_, _, _, m]) := (mkApp v (wordLit 0)).headBeta.getAppFnArgs | continue
-    if let (some _, _) ← (omegaProve (leE m (mkNatLit unrollLimit))).run #[] then return false
+    let mut k := unrollLimit
+    unless (← (omegaProve (leE m (mkNatLit k))).run #[]).1.isSome do continue
+    -- a closer bound, by halves
+    while k > 1 do
+      unless (← (omegaProve (leE m (mkNatLit (k / 2)))).run #[]).1.isSome do break
+      k := k / 2
+    if before * k > unrollLimit then return true
+    modify fun s => { s with passed := (b, k) :: s.passed.filter (·.1 != b) }
+    return false
   return true
 
 /-- One store on top of the filled part `fill off (s * i) (gen s v) f0`: the filled part of the next iteration, with the proof. -/
@@ -536,9 +583,12 @@ def grow? (c i : Expr) : Y (Option (Expr × Expr)) := do
 
 /-- The index in the hypothesis of a loop. -/
 def indexOf (ih : Expr) : MetaM Expr := do
-  let .forallE _ hw _ _ := ih.appArg! | throwError "loop"
-  let some x := hw.appFn!.appArg!.appFn!.appArg! |> some | throwError "loop"
-  return x.appArg!
+  let (``Again, #[_, _, p]) := ih.getAppFnArgs | throwError "loop"
+  let .forallE _ hw _ _ := p | throwError "loop"
+  let (``LT.lt, #[_, _, n, _]) := hw.getAppFnArgs | throwError "loop"
+  let (``HAdd.hAdd, #[_, _, _, _, x, _]) := n.getAppFnArgs | throwError "loop"
+  let (``BitVec.toNat, #[_, i]) := x.getAppFnArgs | throwError "loop"
+  return i
 
 /-- The goal is at the head again: it follows from the hypothesis of the loop. -/
 def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext do
@@ -605,7 +655,7 @@ def leaveLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X (MVarId × Option FVar
       unless ty.containsFVar i.fvarId! do continue
       invs := invs.push d.fvarId
       if eq?.isSome then continue
-      let a := ty.appFn!.appArg!; let b := ty.appArg!
+      let (_, #[_, _, a, b]) := ty.getAppFnArgs | continue
       unless a.isAppOfArity ``BitVec.toNat 2 && b.isAppOfArity ``BitVec.toNat 2 do continue
       let (some va, some vb) := (natLit? a.appFn!.appArg!, natLit? b.appFn!.appArg!) | continue
       for k in if ty.isAppOf ``LT.lt then [1, 0] else [0] do
