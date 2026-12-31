@@ -487,7 +487,14 @@ def idxOf? (l c : Expr) : MetaM (Option Expr) := do
       | (``List.idxOf, #[_, _, c', l']) => l' == l && (c' == c || ((wordLit? c).isSome && wordLit? c == wordLit? c'))
       | _ => false
     if let some e := d.type.find? same then return some e
+    -- `simp` states that the first `c` is inside the list as `c ∈ l`
+    if let some (l', c') := member? d.type then
+      if l' == l && (c' == c || ((wordLit? c).isSome && wordLit? c == wordLit? c')) then return some (← mkAppM ``List.idxOf #[c', l'])
   return none
+where
+  member? (t : Expr) : Option (Expr × Expr) := match t.getAppFnArgs with
+    | (``Membership.mem, #[_, γ, _, l, c]) => if γ.isAppOf ``List then some (l, c) else none
+    | _ => none
 
 /-- What the bytes of a list that facts compare with `c` say about the first `c` in it, if a fact speaks about that. -/
 def firstFacts : MetaM (List (Expr × Array FVarId)) := do
@@ -495,6 +502,23 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     let p := d.type.not?.getD d.type
+    if let (none, some (l, c)) := (d.type.not?, idxOf?.member? d.type) then
+      if (← inferType c).isAppOf ``BitVec then
+        let h ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.idxOf_lt_length_iff #[none, none, none, some l, some c], d.toExpr]
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
+    -- a byte that is not 0 is kept as a bound
+    if let (``LE.le, #[_, _, one, x]) := d.type.getAppFnArgs then
+      if natLit? one == some 1 && x.isAppOfArity ``BitVec.toNat 2 && x.appArg!.isAppOfArity ``List.getD 4 then
+        let #[_, l, j, _] := x.appArg!.getAppArgs | continue
+        if (natLit? j).isSome then continue
+        let some i ← idxOf? l (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 8) (mkNatLit 0)) | continue
+        let q := mkOr (leE (← mkAppM ``List.length #[l]) i) (mkNot (natEq j i))
+        let h := mkExpectedPropHint (mkAppN (mkConst ``idxOf_ne_zero) #[l, j, d.toExpr]) q
+        let (cx, procs) ← natSimp
+        let (r, _) ← simp q cx procs
+        let h ← match r.proof? with | some p => mkEqMP p h | none => pure h
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
+      continue
     let some (_, a, c) := p.eq? | continue
     unless a.isAppOfArity ``List.getD 4 do continue
     let #[_, l, j, _] := a.getAppArgs | continue

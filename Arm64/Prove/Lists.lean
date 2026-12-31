@@ -175,14 +175,6 @@ theorem idxOf_le {l : List Byte} {c : Byte} {j : Nat} (h : l.getD j 0 = c) : l.l
 
 theorem idxOf_ne_zero {l : List Byte} {j : Nat} (h : 1 ≤ (l.getD j 0).toNat) : l.length ≤ l.idxOf 0#8 ∨ j ≠ l.idxOf 0#8 :=
   idxOf_ne fun e => by rw [e] at h; exact absurd h (by decide)
-theorem idxOf_le {l : List Byte} {c : Byte} {j : Nat} (h : l.getD j 0 = c) : l.length ≤ j ∨ l.idxOf c ≤ j := by
-  by_cases hj : j < l.length
-  · refine .inr (Nat.le_of_not_lt fun hlt => ?_)
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj] at h
-    have := List.not_of_lt_findIdx (p := (· == c)) (xs := l) (i := j) (by simpa [List.idxOf] using hlt)
-    simp only [Option.getD_some] at h
-    simp [h] at this
-  · exact .inl (by omega)
 
 /-! ### Enumeration -/
 
