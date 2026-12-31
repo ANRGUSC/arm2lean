@@ -1,5 +1,6 @@
 import Arm64.Prove.Elems
 import Arm64.Prove.WalkTac
+import Arm64.Prove.RecordTac
 import Arm64.Prove.LoopLater
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
@@ -678,6 +679,10 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
                         return
         modify fun s => { s with unroll := s.unroll.filter fun (h, e) => isIn h e }
         if let some a := a? then
+          if !(← foldedDefs.get).isEmpty then
+            if let some g ← startRecs g w a then
+              modify fun s => { s with atHead := true }
+              return ← runAll finish g
           match ← startLoop g w a with
           | .summary g =>
             modify fun s => { s with atHead := true }
@@ -2195,6 +2200,8 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       ((runAll finish g).run cx).run s
     -- the run as it was before the rule for later loops (`LoopLater.lean`)
     let unrollAll := restart "without loop summaries and without the rule for later loops"
+    -- a loop that follows links needs what the loops before it have stored for any number of iterations
+    let mode := if (← foldedDefs.get).isEmpty then mode else .summaries
     if mode == .summaries then withSummaries.set true
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
      try ((runAll finish g).run cx).run {} catch ex => do
