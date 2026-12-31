@@ -327,7 +327,8 @@ end veil
     def test_summaries_that_do_not_wait(self):
         """A claim for any start data that needs loop summaries because a loop is too long to unroll, not because unrolling has failed: the summaries
         follow in the same attempt, also when start data was read. The contracts say something about lengths only, so that no path fails before.
-        `veil` has one loop. In `veil_third` the rule for later loops stops the first run, and the third loop stops the run without that rule."""
+        `veil` has one loop. In `veil_third` the rule for later loops stops the first run, and the third loop stops the run without that rule
+        (at least 4 bytes, or the path of length 0 would come to the third loop first)."""
         text = """import CC2Lean
 open CC2Lean
 namespace veil
@@ -343,8 +344,8 @@ end veil
 """
         region, count = '{"kind": "region", "mode": "inout"}', '{"kind": "u64"}'
         one = ('[n], [p] => decide (n.toNat = p.length)', "[p], [p'] => decide (p'.length = p.length)", '⟨[2], [[1, 2]]⟩')
-        three = ('[n, m], [p, q] => decide (n.toNat ≤ 48) && decide (n.toNat = p.length) && decide (m.toNat = q.length)',
-                 "[p, q], [p', q'] => decide (p'.length = p.length) && decide (q'.length = q.length)", '⟨[1, 1], [[1], [2]]⟩')
+        three = ('[n, m], [p, q] => decide (4 ≤ n.toNat ∧ n.toNat ≤ 48) && decide (n.toNat = p.length) && decide (m.toNat = q.length)',
+                 "[p, q], [p', q'] => decide (p'.length = p.length) && decide (q'.length = q.length)", '⟨[4, 1], [[1, 2, 3, 4], [2]]⟩')
         for name, params, parts in (('veil', (region, count), one), ('veil_third', (region, count, region, count), three)):
             sig = '{"params": [%s], "returns": "void"}' % ', '.join(params)
             good = text
