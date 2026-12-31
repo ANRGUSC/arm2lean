@@ -2,6 +2,7 @@ import Arm64.Prove.Exec
 import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
 import Arm64.Prove.Loop
+import Arm64.Prove.Lists
 /-! The main loop of the symbolic executor. -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
@@ -389,6 +390,7 @@ def quotFacts (ps : List Expr) (pos : Expr → MetaM (Option Expr)) : MetaM (Lis
       todo := todo ++ e.getAppArgs
   return out
 
+def natEq (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) a b
 def leE (a b : Expr) : Expr := mkApp4 (mkConst ``LE.le [0]) (mkConst ``Nat) (mkConst ``instLENat) a b
 theorem ite_between {c : Prop} [Decidable c] {a b l h : Nat} (h1 : Nat.ble l a = true) (h2 : Nat.ble l b = true) (h3 : Nat.ble a h = true)
     (h4 : Nat.ble b h = true) : l ≤ (if c then a else b) ∧ (if c then a else b) ≤ h := by
@@ -477,12 +479,69 @@ def powFacts (ps : List Expr) (le : Expr → MetaM (Option Expr)) : MetaM (List 
       todo := todo ++ e.getAppArgs
   return out
 
+/-- `List.idxOf c l` as the facts name it. -/
+def idxOf? (l c : Expr) : MetaM (Option Expr) := do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let same (e : Expr) : Bool := match e.getAppFnArgs with
+      | (``List.idxOf, #[_, _, c', l']) => l' == l && (c' == c || ((wordLit? c).isSome && wordLit? c == wordLit? c'))
+      | _ => false
+    if let some e := d.type.find? same then return some e
+    -- `simp` states that the first `c` is inside the list as `c ∈ l`
+    if let some (l', c') := member? d.type then
+      if l' == l && (c' == c || ((wordLit? c).isSome && wordLit? c == wordLit? c')) then return some (← mkAppM ``List.idxOf #[c', l'])
+  return none
+where
+  member? (t : Expr) : Option (Expr × Expr) := match t.getAppFnArgs with
+    | (``Membership.mem, #[_, γ, _, l, c]) => if γ.isAppOf ``List then some (l, c) else none
+    | _ => none
+
+/-- What the bytes of a list that facts compare with `c` say about the first `c` in it, if a fact speaks about that. -/
+def firstFacts : MetaM (List (Expr × Array FVarId)) := do
+  let mut out := []
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let p := d.type.not?.getD d.type
+    if let (none, some (l, c)) := (d.type.not?, idxOf?.member? d.type) then
+      if (← inferType c).isAppOf ``BitVec then
+        let h ← mkAppM ``Iff.mpr #[← mkAppOptM ``List.idxOf_lt_length_iff #[none, none, none, some l, some c], d.toExpr]
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
+    -- a byte that is not 0 is kept as a bound
+    if let (``LE.le, #[_, _, one, x]) := d.type.getAppFnArgs then
+      if natLit? one == some 1 && x.isAppOfArity ``BitVec.toNat 2 && x.appArg!.isAppOfArity ``List.getD 4 then
+        let #[_, l, j, _] := x.appArg!.getAppArgs | continue
+        if (natLit? j).isSome then continue
+        let some i ← idxOf? l (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 8) (mkNatLit 0)) | continue
+        let q := mkOr (leE (← mkAppM ``List.length #[l]) i) (mkNot (natEq j i))
+        let h := mkExpectedPropHint (mkAppN (mkConst ``idxOf_ne_zero) #[l, j, d.toExpr]) q
+        let (cx, procs) ← natSimp
+        let (r, _) ← simp q cx procs
+        let h ← match r.proof? with | some p => mkEqMP p h | none => pure h
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
+      continue
+    let some (_, a, c) := p.eq? | continue
+    unless a.isAppOfArity ``List.getD 4 do continue
+    let #[_, l, j, _] := a.getAppArgs | continue
+    -- `stringFact` has read those at a literal index
+    if (natLit? j).isSome then continue
+    let some i ← idxOf? l c | continue
+    let len ← mkAppM ``List.length #[l]
+    let (h, q) := if d.type.not?.isSome then (mkAppN (mkConst ``idxOf_ne) #[l, c, j, d.toExpr], mkNot (natEq j i))
+      else (mkAppN (mkConst ``idxOf_le) #[l, c, j, d.toExpr], leE i j)
+    let (cx, procs) ← natSimp
+    let (r, _) ← simp (mkOr (leE len (if d.type.not?.isSome then i else j)) q) cx procs
+    let h ← match r.proof? with | some p => mkEqMP p h | none => pure h
+    out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
+  return out
+
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
 def omegaProve (p : Expr) : Y (Option Expr) := do
   modifyThe ES fun s => { s with omegas := s.omegas + 1 }
+  -- debugging: a call that never comes back is the last line
+  if (← IO.getEnv "A64OMEGA").isSome then a64Log fun _ => return s!"{← IO.monoMsNow} omega? {((toString (← ppExpr p)).replace "\n" " ").take 220}"
   -- only facts that are linked to the goal through common variables
   let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
-  let mut left ← natFacts
+  let mut left := (← firstFacts) ++ (← natFacts)
   let mut fs : List Expr := []
   if known.isEmpty then fs := left.map (·.1) else
     let mut more := true
@@ -511,7 +570,7 @@ def omegaProve (p : Expr) : Y (Option Expr) := do
     if fs.length < 6 then return none
     let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
     let mut near := []
-    let all ← natFacts
+    let all := (← firstFacts) ++ (← natFacts)
     for _ in [0:3] do
       for (e, vs) in all do
         if vs.size ≤ 2 && vs.any known.contains && !near.contains e then
@@ -1414,7 +1473,6 @@ def natMul (k : Nat) (a : Expr) : Expr := mkApp6 (mkConst ``HMul.hMul [0, 0, 0])
 def natAdd (a b : Expr) : Expr := mkApp6 (mkConst ``HAdd.hAdd [0, 0, 0]) (mkConst ``Nat) (mkConst ``Nat) (mkConst ``Nat)
   (mkApp2 (mkConst ``instHAdd [0]) (mkConst ``Nat) (mkConst ``instAddNat)) a b
 def ltE (a b : Expr) : Expr := mkApp4 (mkConst ``LT.lt [0]) (mkConst ``Nat) (mkConst ``instLTNat) a b
-def natEq (a b : Expr) : Expr := mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) a b
 def wordNat (x : Expr) : Expr := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) x
 
 /-- Which value of a sequence with `s` bytes each is at `off`, if the first is at `o`. -/
