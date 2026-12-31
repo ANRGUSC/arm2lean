@@ -12,7 +12,7 @@ t0=$(date +%s)
 while kill -0 $pid 2>/dev/null; do
   mb=$(ps -eo rss,comm | awk '$2 ~ /lean|checkproof/ {s+=$1} END {print int(s/1024)}')
   mark=$(grep -E "^[0-9]+ tt: (block|nodes done)|^tt: block rule|^bounds: [0-9]+ facts|^tt: bits" $A64LOG | tail -1 | sed -E 's/^[0-9]+ //; s/, of .*//; s/:? node [0-9]+.*//' | tr -d ',:' | cut -c1-60)
-  echo "at $(( $(date +%s) - t0 )) s $mb MB log $(wc -l < $A64LOG) lines kernel $(grep -c '^kernel' $A64LOG) last $mark" >> "$ADHOC_OUT/mem.txt"
+  echo "at $(( $(date +%s) - t0 )) s $mb MB log $(wc -l < $A64LOG) lines kernel $(grep -c "^kernel" $A64LOG) $(grep "^kernel" $A64LOG | tail -1 | cut -c1-60) last $mark" >> "$ADHOC_OUT/mem.txt"
   sleep 2
 done
 grep -E "^$id " /tmp/$id.out | cut -c1-120 > "$ADHOC_OUT/row.txt"
