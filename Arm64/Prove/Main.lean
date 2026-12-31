@@ -530,7 +530,15 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let h ← instantiateMVars (mkMVar g)
   if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
+  if (← IO.getEnv "A64K").isSome then
+    let n ← h.numObjs
+    a64Log fun _ => return s!"sizes {g.name} objects {n} depth {h.approxDepth}"
+    g.withContext <| checkK s!"a path {g.name} before sharing" h
+    g.withContext <| checkK s!"a path {g.name} before sharing, against the statement" (mkApp2 (mkConst ``id [0]) ty h)
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
+  if (← IO.getEnv "A64K").isSome then
+    let n ← h.numObjs
+    a64Log fun _ => return s!"sizes {g.name} shared objects {n}"
   g.withContext <| checkK s!"a path {g.name}" h
   let t0 ← IO.monoMsNow
   if slow then a64Log fun _ => do
