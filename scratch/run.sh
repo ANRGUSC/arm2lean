@@ -13,6 +13,7 @@ for v in "$@"; do
   CPUFILE=$w/cpu python3 bench/prove.py $f 2>&1 | grep -aE "^$f |Error" | cut -c1-160 | sed "s/^/$v /" | tee -a "$ADHOC_OUT/summary.txt"
   python3 scratch/prof2.py $w/events $w/cpu $v 2>&1 | tee -a "$ADHOC_OUT/summary.txt"
   for o in $(find $ARM2LEAN_WORK/proofs -name "*_meets*.out"); do echo "$v $(basename $o)"; grep -aE "^	[a-zA-Z .:]+ [0-9.]+m?s$" $o; grep -a "summar" $o | cut -c1-160; done >> "$ADHOC_OUT/summary.txt"
+  for o in $(find $ARM2LEAN_WORK/proofs -name '*_meets.olean'); do lean --run $R/scratch/size.lean $o 2>&1 | cut -c1-200 | sed "s/^/$v /" | tee -a "$ADHOC_OUT/summary.txt"; done
   cd $R
 done
 exit 0
