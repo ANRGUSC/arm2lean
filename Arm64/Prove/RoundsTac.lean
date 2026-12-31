@@ -15,6 +15,11 @@ It is a fallback for one kind of function: the precondition uses a recursive def
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
 
+/-- Seconds that the way without rounds has first, for a function that the run by rounds may help. Every other function has no such limit. -/
+register_option a64.beforeRounds : Nat := { defValue := 40, descr := "seconds for the proof without rounds before the run by rounds" }
+/-- Seconds for the run by rounds. What is left after it belongs to the way without rounds again. -/
+register_option a64.rounds : Nat := { defValue := 90, descr := "seconds for the run by rounds" }
+
 /-- Whether the run by rounds is on. The tactics at the end of a path look at it. -/
 initialize byRounds : IO.Ref Bool ← IO.mkRef false
 
@@ -107,18 +112,16 @@ def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
     g := g'; w := w'
   return (g, w)
 
-/-- Whether one of these definitions is recursive. Lean compiles structural recursion to `brecOn` and the other kinds to a `fix`. (A plain `match` may
+/-- Which of these definitions are recursive. Lean compiles structural recursion to `brecOn` and the other kinds to a `fix`. (A plain `match` may
 use `rec`, which says nothing.) -/
-def recursive (defs : Array Name) : MetaM Bool := do
-  for n in defs do
-    if let some (.defnInfo d) := (← getEnv).find? n then
-      if d.value.getUsedConstants.any fun c => match c with | .str _ s => s.startsWith "brecOn" || s == "fix" | _ => false then return true
-  return false
+def recursive (defs : Array Name) : MetaM (Array Name) := defs.filterM fun n => do
+  let some (.defnInfo d) := (← getEnv).find? n | return false
+  return d.value.getUsedConstants.any fun c => match c with | .str _ s => s.startsWith "brecOn" || s == "fix" | _ => false
 
 /-- The simp set for contracts, without rules that open words. -/
 def roundSimp (ids : Array Ident) : X (Simp.Context × Simp.SimprocsArray) := do
   if let some c := (← get).ctxs[`rounds]? then return c
-  let t ← `(tactic| simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, CC2Lean.slice, CC2Lean.le])
+  let t ← `(tactic| simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, CC2Lean.slice, CC2Lean.le, apply_ite Prod.fst, apply_ite Prod.snd])
   let r ← IO.mkRef none
   let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``True)
   discard <| (Elab.Tactic.run m.mvarId! do
@@ -146,6 +149,7 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
   let words := words.filter fun t => (t.find? (·.isAppOf ``Mem.read)).isNone
   return {
     words := own ++ words, simp, procs
+    later := (← recursive (ids.map (·.getId))).foldl (·.insert ·) {}
     log := fun s => a64Log fun _ => return s!"{← IO.monoMsNow} rounds: {((← s ()).replace "\n" " ").take 600}"
     decide := fun c => do
       match ← (((decideP c).run #[]).run cx).run' {} with
