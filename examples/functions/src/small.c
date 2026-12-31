@@ -57,6 +57,13 @@ void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
 }
 /* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
+/* A lamp's record in memory: mode, channel, brightness, spare. The brightness is at its maximum 255 and is lowered one notch at a time to the night level,
+   which takes 20 ms a notch. Returns the milliseconds. The only count of the notches is the byte in the record, which nothing else changes. */
+uint32_t dim_lamp(volatile uint8_t *lamp, uint8_t night) {
+  uint32_t ms = 0;
+  do { ms += 20; lamp[2] = lamp[2] - 1; } while (lamp[2] != night);
+  return ms;
+}
 /* loops under a precondition that is recursive too, short enough to be unrolled: the first of 4 bytes that is not 0; how often x is halved until it is
    at most 5; ones at the low end of a byte */
 uint32_t first_used(const uint8_t *p) { uint32_t k = 0; while (!p[k]) k++; return p[k]; }
