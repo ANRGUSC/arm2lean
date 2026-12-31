@@ -286,6 +286,73 @@ macro (priority := high) "decide" "+kernel" : tactic => `(tactic| exact trivial)
         self.assertEqual(check_image.check(text.replace(whole.group(0), ''), raw), good)
         self.assertEqual(check_image.check(text + 'def startData : List Chunk := []\n', raw), check_image.START)
 
+    def test_image_without_usable_start_data(self):
+        """An ELF whose writable sections give no list of start data is still an image (fixtures with_local.c: a thread-local section that no code
+        names). `echo_level` holds for any start data and keeps its label. `raise_level` needs a start value: `conditional`, and the row has
+        the reason. The second reader takes the importer's note only word for word, and only where it finds no list itself."""
+        import check_image, importer  # tools/cohort is on the path through tools.prove.core
+        local = 'a writable section is thread-local'
+        sig = '{"params": [{"kind": "u32"}], "returns": "u32"}'
+        text = """import CC2Lean
+open CC2Lean
+namespace g
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [_], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [x], [] => o.ret.toNat == (x.toNat + ADD) % 2 ^ 32
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[7], []⟩, by decide⟩
+end g
+"""
+        for name, add, want in (('echo_level', '1', ('unconditional', 'meets any data', None)), ('raise_level', '3', ('conditional', 'meets', local)),
+                                ('echo_level', '2', None)):
+            with self.subTest(name=name, add=add), tempfile.TemporaryDirectory() as t:
+                t = pathlib.Path(t)
+                (t / 's.json').write_text(sig)
+                (t / 'c.lean').write_text(text.replace('ADD', add))
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/startdata/{name}.elf', '--signature', t / 's.json',
+                                    '--contract', t / 'c.lean', '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                out = r.stdout + r.stderr
+                self.assertIn('}', r.stdout, out)
+                last = r.stdout.strip().split('\n')[-1]
+                row = json.loads(last[:last.rindex('}') + 1])
+                if want:
+                    self.assertEqual((row['label'], row.get('claim'), row.get('start')), want, out)
+                else:
+                    self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
+        def texts(raw):
+            with tempfile.TemporaryDirectory() as t:
+                f = pathlib.Path(t) / 'f.elf'
+                f.write_bytes(raw)
+                im = importer.Image(f).explore()
+                return importer.lean_module(im, im.summary(), 'T')
+
+        # the three reasons, each made from a good ELF by changing one section header: (section, offset of the field in it, new value)
+        plain = (ROOT / 'tests/fixtures/startdata/next_step.elf').read_bytes()
+        shoff, = struct.unpack_from('<Q', plain, 40)
+        size, count, _ = struct.unpack_from('<HHH', plain, 58)
+        heads = [shoff + size * k for k in range(count) if struct.unpack_from('<Q', plain, shoff + size * k + 8)[0] & 3 == 3]
+        data, bss = sorted(heads, key=lambda h: struct.unpack_from('<Q', plain, h + 16)[0])
+        good = check_image.check(texts(plain), plain)
+        start, = struct.unpack_from('<Q', plain, data + 16)
+        for reason, at, value in ((local, data + 8, 0x403), ('a writable section is not in one writable segment', data + 32, 1 << 20),
+                                  ('writable sections overlap', bss + 16, start)):
+            with self.subTest(reason):
+                raw = plain[:at] + struct.pack('<Q', value) + plain[at + 8:]
+                text, note = texts(raw), f'\n-- No startData: {reason}.\n'
+                self.assertEqual(text.count(note), 1)
+                self.assertEqual(check_image.check(text, raw), good)
+                for what, bad in {'another reason': '\n-- No startData: none.\n', 'more text': note[:-1] + ' x\n', 'twice': note + note,
+                                  'not a comment': f'\nNo startData: {reason}.\n', 'a list': '\ndef startData : List Chunk := []\n',
+                                  'a list beside the note': note + 'def startData : List Chunk := []\n'}.items():
+                    self.assertEqual(check_image.check(text.replace(note, bad), raw), check_image.START, what)
+        # the note about an ELF that has a list
+        whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', texts(plain), re.S)
+        self.assertEqual(check_image.check(texts(plain).replace(whole.group(0), f'-- No startData: {local}.\n'), plain), check_image.START)
+
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
         is wrong for one entry, and when the index can pass the end of the table."""
