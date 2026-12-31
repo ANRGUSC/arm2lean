@@ -644,8 +644,7 @@ def omegaProveIn (p : Expr) (first : List (Expr × Array FVarId)) : Y (Option Ex
             | some h => pure (some h)
             | none => try' ``or_add' (← low a) (← high b)
           if let some h := h? then fs := h :: fs; fields := true; break
-    -- with no new fact this is the question that `core` has just failed on
-    if fs.length != n0 then if let some r ← core fs p then return some r
+    if let some r ← core fs p then return some r
     if fields then if let some r ← normal fs p then return some r
     -- a rotated word that is small is a multiple of a power of two
     let mut rots : Array (Expr × Nat) := #[]
