@@ -522,6 +522,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let st ← get
   let slow := (← IO.getEnv "A64KT").isSome
   modify fun s => { s with root := some g }
+  if (← IO.getEnv "A64K").isSome then a64Log fun _ => return s!"start of path {g.name}, inside of {(st.root.map (·.name)).getD .anonymous}"
   act g
   modify fun s => { s with root := st.root }
   if slow then a64Log fun _ => return s!"{← IO.monoMsNow} path? {g.name}"
@@ -530,7 +531,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
-  g.withContext <| checkK "a path" h
+  g.withContext <| checkK s!"a path {g.name}" h
   let t0 ← IO.monoMsNow
   if slow then a64Log fun _ => do
     let n := (h.foldConsts 0 fun _ n => n + 1)
@@ -601,6 +602,11 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   match wp? ty with
   | none => finish g
   | some w =>
+    let ends (how : String) : X Unit := do
+      if (← IO.getEnv "A64K").isNone then return
+      if let some r := (← get).root then
+        a64Log fun _ => return s!"end of path {r.name} at {(wordLit? w.pc).getD 0}: {how}"
+        r.withContext <| checkK s!"path {r.name} with its end, {how}" (← instantiateMVars (mkMVar r))
     if (← IO.getEnv "A64K").isSome then if let some r := (← get).root then
       if ← g.withContext do return (← getLCtx).any fun d => !d.isImplementationDetail && d.type.isAppOfArity ``Or 2 then
         r.withContext <| checkK s!"path up to {(wordLit? w.pc).getD 0} step {(← get).steps}" (← instantiateMVars (mkMVar r))
@@ -610,7 +616,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
       if (← get).atHead then modify fun s => { s with atHead := false } else
         if let some (ih, h, e) ← insideLoop? g then
-          if a? == some h then return ← closeLoop g w ih
+          if a? == some h then closeLoop g w ih; ends "loop"; return
           unless isIn h e do
             let (g, eq?) ← leaveLoop g w ih
             match eq? with
@@ -637,7 +643,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     let res : Except MessageData (Option (Array MVarId)) ← (try return .ok (← stepWP g w) catch ex => return .error ex.toMessageData)
     modify fun s => { s with loops := false }
     let new ← match res with
-      | .ok none => finish g; return
+      | .ok none => finish g; ends "return"; return
       | .ok (some new) =>
         let fresh := (← get).fresh
         let mut new' := #[]
@@ -660,6 +666,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           let (h?, _) ← g.withContext (refuteFacts.run #[])
           match h? with
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+                      ends "contradiction"
                       return
           | none =>
             let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
@@ -672,6 +679,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     allPaths finish new
 
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
+  if (← IO.getEnv "A64K").isSome then a64Log fun _ => return s!"paths {(← pure new).map (·.name)}"
   if let #[g] := new then runAll finish g
   else
     -- the processor has a second core
