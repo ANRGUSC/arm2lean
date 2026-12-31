@@ -135,6 +135,48 @@ def forged():
             got, o, _ = core.judge(t, 'Proof.Image', 'Proof.Contract', 'rv.contract', thms, fp)
             say('OWN LIST', json.dumps([r[:4] for r in got] if isinstance(got, list) else [got, o.strip()[:200]]))
 
+def second():
+    for elf, post, ret, want in [('SUM', 'o.ret.toNat == (x.toNat + 250) % 2 ^ 32', 'u32', 'start-data'),
+                                 ('SUM', 'o.ret.toNat == (x.toNat + 251) % 2 ^ 32', 'u32', 'not proved (wrong contract)')]:
+        with tempfile.TemporaryDirectory() as t:
+            say('FUNCTION', elf, 'WANT', want, 'GOT', json.dumps(tool(elf, post, pathlib.Path(t), ret)))
+    # one region: placed on free memory, then on start data that no code names
+    for at, want in ((0x40000000, 'start-data'), (0x20000008, 'conditional')):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            (t / 'c.lean').write_text(contract('True').replace('[x], [] => true', '[], [[_]] => true').replace('[x], [] => True', '[], [[b]] => o.ret.toNat == b.toNat + 4'))
+            _, before = core.prepare(t, HERE / 'BYTE.elf', {'params': [{'kind': 'region', 'mode': 'in'}], 'returns': 'u32'}, t / 'c.lean', 'Proof.Image', 'Proof.Contract')
+            row, _, _ = core.decide(t, 'Proof.Image', 'Proof.Contract', 'rv.contract', before, call=([], [bytes([9])], [at], 0x50002000, 0x60000000))
+            say('REGION AT', hex(at), 'WANT', want, 'GOT', json.dumps(row))
+    # forged witnesses and theorems without a witness, every loaded module named
+    with tempfile.TemporaryDirectory() as t:
+        t = pathlib.Path(t)
+        say('SETUP', json.dumps(tool('GAIN', FUNCTIONS[0][1], t)))
+        fp = core.fingerprint(t, 'Proof.Image')
+        own = [('Proof.Image_start', 'Proof.Image.start'), ('Proof.Image_meets', 'Proof.Image.meets')]
+        def judge(thms):
+            got, o, _ = core.judge(t, 'Proof.Image', 'Proof.Contract', 'rv.contract', thms, fp)
+            return [r[:4] for r in got] if isinstance(got, list) else [got, o.strip()[:200]]
+        say('NO WITNESS', json.dumps(judge(own)))
+        o, _, _, why = core.compile_module(t, 'Proof.Copy', HEAD + f'theorem t : MeetsContractStartData image startData {C} := start\nend Proof.Image\n', 120)
+        say('NO WITNESS, NEW NAME', json.dumps(judge([('Proof.Copy', 'Proof.Image.t')] + own)))
+        W = HEAD.replace('import Proof.Image_start', 'import Proof.Image\nimport Proof.Contract\nimport Arm64.Prove.Refute')
+        for k, (what, body) in enumerate([('for another list', f'theorem t : CallableStartData image image.data {C} := by callable_contract'), ('the plain one', f'theorem t : Callable image {C} := by callable_contract'),
+                ('behind a false hypothesis', f'theorem t (h : False) : CallableStartData image startData {C} := h.elim'), ('from an axiom', f'axiom ax : CallableStartData image startData {C}\ntheorem t : CallableStartData image startData {C} := ax'),
+                ('CONTROL: the right one', f'theorem t : CallableStartData image startData {C} := by callable_contract')]):
+            o, _, _, why = core.compile_module(t, f'Proof.Wit{k}', W + body + '\nend Proof.Image\n', 120)
+            say('WITNESS', what, 'DOES NOT COMPILE ' + o[:300] if why else json.dumps(judge(own + [(f'Proof.Wit{k}', 'Proof.Image.t')])))
+
+def suggested():
+    """A possible repair of the second reader: the importer's own note is not a definition."""
+    f = ROOT / 'tools/cohort/check_image.py'; s = f.read_text()
+    f.write_text(s.replace("re.findall(r'\\bstartData\\b', lean_text)", "re.findall(r'\\bstartData\\b', re.sub(r'\\n-- No startData: [a-z -]+\\.\\n', '', lean_text))"))
+    say('CHANGED', f.read_text() != s)
+    for elf, post, want in [('LOCALS', FUNCTIONS[2][1], 'unconditional'), ('LOCALS2', FUNCTIONS[0][1], 'conditional'), ('GAIN', FUNCTIONS[0][1], 'start-data')]:
+        with tempfile.TemporaryDirectory() as t:
+            say('REPAIRED', elf, 'WANT', want, 'GOT', json.dumps(tool(elf, post, pathlib.Path(t))))
+
+if 'second' in sys.argv: second(); suggested()
 if 'functions' in sys.argv: functions()
 if 'locals' in sys.argv: functions({'LOCALS', 'KEEP'})
 if 'forged' in sys.argv: forged()

@@ -23,3 +23,15 @@ unsigned long long span(unsigned x) { return lead + tail + x; }
 __thread unsigned slot __attribute__((used)) = 9; unsigned kept = 77;
 unsigned keep_and_flip(unsigned x) { *(volatile unsigned *)&kept = x; return ~*(volatile unsigned *)&kept; }
 #endif
+#ifdef SUM       /* reads an initialised and a zero-filled global, writes neither */
+unsigned opening = 250; unsigned drift;
+unsigned balance(unsigned x) { return x + opening + drift; }
+#endif
+#ifdef BYTE      /* one region; reads an initialised global; `spare_room` is start data that no code names */
+unsigned bias = 4; unsigned spare_room[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+unsigned biased(const unsigned char *p) { return *p + bias; }
+#endif
+#ifdef LOCALS2   /* needs a start value; the ELF also has a thread-local section */
+__thread unsigned slot __attribute__((used)) = 9; unsigned gain = 3;
+unsigned scale_by(unsigned x) { return x * gain; }
+#endif
