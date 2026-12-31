@@ -64,3 +64,10 @@ static const struct { uint32_t length; int16_t line; uint16_t year; } streets[63
   STREETS(0), STREETS(7), STREETS(14), STREETS(21), STREETS(28), STREETS(35), STREETS(42), STREETS(49), STREETS(56)};
 static const uint16_t line_fare[16] = {180, 215, 250, 285, 320, 355, 390, 425, 460, 495, 530, 565, 600, 635, 670, 705};
 uint32_t stop_fare(uint32_t stop) { return line_fare[streets[stop >> 4].line] + (stop > 999 ? 50 : 0); }
+/* A lamp's record in memory: mode, channel, brightness, spare. The brightness is at its maximum 255 and is lowered one notch at a time to the night level,
+   which takes 20 ms a notch. Returns the milliseconds. The only count of the notches is the byte in the record, which nothing else changes. */
+uint32_t dim_lamp(volatile uint8_t *lamp, uint8_t night) {
+  uint32_t ms = 0;
+  do { ms += 20; lamp[2] = lamp[2] - 1; } while (lamp[2] != night);
+  return ms;
+}
