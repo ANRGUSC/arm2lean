@@ -2036,7 +2036,7 @@ where
     let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) (do
       let more ← tableBounds A (strided := true)
       if more.isEmpty then return none
-      more.foldr (fun (fact, proof) k => withFact fact proof k) attempt)
+      more.foldr (fun (fact, proof) k => withFact fact proof k) (attempt true true))
     if let some r := r? then return r
     want (.vars vs) m!"table load from {A}"
   codeLoad (nm : List (Name × Expr)) (A pA : Expr) (sz : Size) : Y Expr := do
