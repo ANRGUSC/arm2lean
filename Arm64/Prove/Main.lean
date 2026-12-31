@@ -1710,6 +1710,7 @@ where
     | none => return g
     | some h => g.replaceTargetEq cur h
   solveMout (g : MVarId) (depth : Nat) : X Unit := do
+    let g0 := g
     let g ← foldLists g
     let some (_, a, rhs) := (← instantiateMVars (← g.getType)).eq? | throwError "region"
     let m := a.appArg!
@@ -1803,6 +1804,9 @@ where
     if hasFill c2 then
       solveFilled gr depth
       gr.withContext <| checkK "filled region" (mkMVar gr)
+      if (← IO.getEnv "A64K").isSome then
+        gr.withContext <| do checkK "filled region, against the statement" (mkApp2 (mkConst ``id [0]) (← gr.getType) (mkMVar gr))
+        g0.withContext <| do checkK "region, against the statement" (mkApp2 (mkConst ``id [0]) (← g0.getType) (mkMVar g0))
       return
     let gs ← script gr (← `(tactic| ((try simp only [Mm.get]); (try simp only [List.getD_cons_zero, List.getD_cons_succ, getD_flat, getD_append, getD_slice, getD_take, getD_drop, getD_map_range, List.length_reverse, bytes_length]); first | rfl | skip)))
     for g in gs do solveValue g depth
@@ -1963,7 +1967,10 @@ elab "a64_run" : tactic => do
         return ← g.withContext do g.assign (← mkFalseElim (← g.getType) h)
       let (gs, _) ← Elab.runTactic g (← `(tactic| a64_last))
       unless gs.isEmpty do throwError "open goals"
-      g.withContext <| checkK "goals at the return address" (mkMVar g)
+      if (← IO.getEnv "A64K").isSome then
+        g.withContext <| checkK "goals at the return address" (mkMVar g)
+        g.withContext <| do checkK "goals at the return address, against the statement" (mkApp2 (mkConst ``id [0]) (← g.getType) (mkMVar g))
+        if let some r := (← get).root then r.withContext <| checkK "path with its end" (← instantiateMVars (mkMVar r))
      for g in gs do
       let saved ← Meta.saveState
       try last g catch ex =>
