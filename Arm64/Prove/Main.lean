@@ -514,6 +514,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
+  g.withContext <| checkK "a path" h
   let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks

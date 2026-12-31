@@ -1842,6 +1842,7 @@ def stepWP (g : MVarId) (w : WPv) : X (Option (Array MVarId)) := g.withContext d
       let ty ← m.getType
       pf' := pf'.replace fun e => if e == .mvar m then some (mkApp2 (mkConst ``sorryAx [0]) ty (mkConst ``false)) else none
     let t0 ← IO.monoMsNow
+    a64Log fun _ => return s!"{t0} kernel? step at {← ppExpr w.pc}"
     match Kernel.check (← getEnv) (← getLCtx) pf' with
     | .ok _ => pure ()
     | .error e => IO.eprintln s!"KERNEL at {← ppExpr w.pc}: {← (e.toMessageData {}).toString}"

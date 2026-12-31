@@ -472,6 +472,23 @@ def regsEq (r r' : Expr) : Y Expr := do
 def convE (w : WPv) (r' C' hr hC h : Expr) : MetaM Expr :=
   mkNamed ``WP.conv [(`E, w.E), (`G, w.G), (`r, w.r), (`r', r'), (`pc, w.pc), (`f, w.f), (`C, w.C), (`C', C'), (`Q, w.Q), (`hr, hr), (`hC, hC), (`h, h)]
 
+/-- Debugging (`A64K`): the kernel checks this part of a proof alone, with what is still open admitted. A check that never comes back is
+the last line of the log. -/
+def checkK (what : String) (pf : Expr) : MetaM Unit := do
+  if (← IO.getEnv "A64K").isNone then return
+  let pf ← instantiateMVars pf
+  let mut closed := pf
+  for m in (← getMVars pf) do
+    let ty ← instantiateMVars (← m.getType)
+    closed := closed.replace fun e => if e == .mvar m then some (mkApp2 (mkConst ``sorryAx [0]) ty (mkConst ``false)) else none
+  let t0 ← IO.monoMsNow
+  a64Log fun _ => return s!"{t0} kernel? {what}"
+  let r := Kernel.check (← getEnv) (← getLCtx) closed
+  match r with
+  | .ok _ => pure ()
+  | .error e => a64Log fun _ => return s!"KERNEL {what}: {← (e.toMessageData {}).toString}"
+  a64Log fun _ => return s!"kernel {(← IO.monoMsNow) - t0} ms {what}"
+
 /-- What to do at the head of a loop. -/
 inductive Head where
   /-- the new goal is any iteration -/
@@ -525,7 +542,9 @@ def startLoop (g : MVarId) (w : WPv) (h : Nat) : X Head := g.withContext do
     let some w0' := wp? (← instantiateForall' (at_ z) (#[w.f] ++ any) p.invs.size) | throwError "state"
     let _ := w0
     let hC ← sameList cs.toList (listElems w0'.C).toList same.reverse
-    g.assign (← convE w w0'.r w0'.C (← regsEq w.r w0'.r) hC pf)
+    let pf ← convE w w0'.r w0'.C (← regsEq w.r w0'.r) hC pf
+    checkK s!"start of loop {h}" pf
+    g.assign pf
     return m.mvarId!
   let (m, _) ← act.run #[]
   let mut names := [`i, `again, `fl] ++ (p.names.map (·.1)).toList ++ p.invs.toList.map fun _ => `hinv
@@ -621,7 +640,9 @@ def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext 
         let some (new, h) ← grow? c i | throwError "the contents after an iteration: {c}"
         unless new == c' do throwError "the contents after an iteration: {new}, not {c'}"
         same := h :: same
-    g.assign (← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf)
+    let pf ← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf
+    checkK "end of an iteration" pf
+    g.assign pf
   discard <| act.run #[]
 where
   prove (d : Expr) : Y Expr := do
@@ -643,7 +664,9 @@ def leaveLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X (MVarId × Option FVar
     return some (← mkListLit (mkConst ``Mm) cs.reverse, ← sameList (listElems w.C).toList cs.reverse same.reverse)
   if let (some (C', hC), _) ← act.run #[] then
     let m ← mkFreshExprSyntheticOpaqueMVar { w with C := C' }.expr
-    g.assign (← convE w w.r C' (← mkEqRefl w.r) hC m)
+    let pf ← convE w w.r C' (← mkEqRefl w.r) hC m
+    checkK "after a loop" pf
+    g.assign pf
     g := m.mvarId!
   -- the index at the end
   let mut eq? : Option (Expr × Expr) := none
