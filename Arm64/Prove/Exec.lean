@@ -61,6 +61,10 @@ structure ES where
   loops : Bool := false
   /-- in a trial run of a loop, which is thrown away: a side condition without a proof is left open instead of ending the run -/
   probing : Bool := false
+  /-- the step met a load from a table whose index has no bound by linear arithmetic: the words in the address -/
+  tabOpen : Option (Array Expr) := none
+  /-- the rules for long tables may prove such a load: only in a second attempt at a step, when no case split is left -/
+  tabLong : Bool := false
   /-- summarise loops with an unknown number of iterations -/
   summ : Bool := false
   /-- the goal is the start of an iteration that a summary asks for -/
