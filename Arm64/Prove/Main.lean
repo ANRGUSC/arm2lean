@@ -511,7 +511,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   act g
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
-  if h.hasMVar || h.hasSorry then throwError "open goals"
+  if h.hasMVar || (h.hasSorry && (← IO.getEnv "A64ADMIT").isNone) then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
   let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
@@ -624,7 +624,11 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
                       return
           | none =>
-            let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
+            let some new ← splitFor g (.vars (← g.withContext exponents))
+              | if (← IO.getEnv "A64ADMIT").isSome then
+                  a64Log fun _ => return s!"admitted: step: {← msg.toString}"
+                  g.admit; return
+                else throwError "at {w.pc}: {msg}\n{← ppGoal g}"
             pure new
     if new.size != 1 then
       if let some a := wordLit? w.pc then
@@ -1942,9 +1946,15 @@ elab "a64_run" : tactic => do
         let more ← if xs.isEmpty then pure none else splitFor g (.vars xs)
         match more with
         | some gs => for g in gs do last g
-        | none => failed.restore; throw ex
+        | none =>
+          -- EXPERIMENT ONLY (branch a64-d34-exp): go on past an open goal, to count them
+          if (← IO.getEnv "A64ADMIT").isSome then
+            saved.restore
+            a64Log fun _ => return s!"admitted: {← ex.toMessageData.toString}"
+            g.admit
+          else do failed.restore; throw ex
     let saved ← Meta.saveState
-    let (_, st) ← try ((runAll finish g).run cx).run {} catch ex => do
+    let (_, st) ← try ((runAll finish g).run cx).run { summ := (← IO.getEnv "A64SUMM").isSome } catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
       a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
