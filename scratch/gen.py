@@ -33,6 +33,9 @@ for op, f in {'cube': 'K * K * K', 'hash': '(K * 2654435761 % 4294967296) / 1342
     C[f'{op}_few'] = (f'{op}_few', 'r r u32 u8', 'u32', '[n, s], [a, row] => a == [255] && 243 ≤ s.toNat && s.toNat < 255 && '+ROW, f'[n, s], _, [a\', row\'] => a\' == [s.setWidth 8] && row\' == List.replicate n.toNat 7 && o.ret.toNat == {f}', '[2, 250], [[255],[1,1]]', 'proved')
     for v in ('long', 'start'):
         C[f'{op}_{v}'] = (f'{op}_{v}', 'r u8', 'u32', '[s], [a] => a == [255] && 170 ≤ s.toNat && s.toNat < 255', f'[s], _, _ => o.ret.toNat == {f}', '[250], [[255]]', 'proved')
+for op, f in {'quot': 'K', 'comb': 's.toNat'}.items():
+    e, a, b, pre, post, w, x = C[f'{op}_few']
+    C[f'{op}_mid'] = (e, a, b, pre.replace('243', '195'), post, w, x)
 import re
 def wit(w):
     a, b = w.split('], [', 1) if '], [' in w else (w, ']')
