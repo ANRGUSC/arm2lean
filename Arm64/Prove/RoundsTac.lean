@@ -41,10 +41,30 @@ def tyIsWord (e : Expr) : Bool := match e.getAppFnArgs with
   | (``BitVec.rotateRight, #[w, _, _]) | (``BitVec.sshiftRight, #[w, _, _]) | (``BitVec.sdiv, #[w, _, _]) => (natLit? w).any (32 ≤ ·)
   | _ => false
 
-/-- An upper bound from the operations that a word is made of, if it leaves out the upper half. -/
-def smallBound (v : Expr) (n : Nat) : MetaM (Option (Nat × Expr)) := do
+theorem upper_add {n k l : Nat} {a b : BitVec n} (ha : a.toNat ≤ k) (hb : b.toNat ≤ l) : (a + b).toNat ≤ k + l := by
+  rw [BitVec.toNat_add]; exact Nat.le_trans (Nat.mod_le _ _) (Nat.add_le_add ha hb)
+theorem upper_ite {n k l : Nat} {c : Prop} [Decidable c] {a b : BitVec n} (ha : a.toNat ≤ k) (hb : b.toNat ≤ l) : (if c then a else b).toNat ≤ max k l := by
+  split
+  · exact Nat.le_trans ha (Nat.le_max_left _ _)
+  · exact Nat.le_trans hb (Nat.le_max_right _ _)
+
+/-- An upper bound from the operations that a word is made of, whatever its conditions are, if it leaves out the upper half. -/
+partial def smallBound (v : Expr) (n : Nat) : MetaM (Option (Nat × Expr)) := do
+  let le (k : Nat) := leE (Rounds.numOf n v) (mkNatLit k)
+  let both (l : Name) (f : Nat → Nat → Nat) (a b : Expr) : MetaM (Option (Nat × Expr)) := do
+    let some (k, ha) ← smallBound a n | return none
+    let some (m, hb) ← smallBound b n | return none
+    unless f k m + 1 < 2 ^ (n / 2) do return none
+    return some (f k m, mkExpectedPropHint (← mkAppM l #[ha, hb]) (le (f k m)))
+  match v.getAppFnArgs with
+  | (``ite, #[_, c, d, a, b]) => do
+    let some (k, ha) ← smallBound a n | return none
+    let some (m, hb) ← smallBound b n | return none
+    return some (max k m, mkExpectedPropHint (mkAppN (mkConst ``upper_ite) #[mkNatLit n, mkNatLit k, mkNatLit m, c, d, a, b, ha, hb]) (le (max k m)))
+  | (``HAdd.hAdd, #[_, _, _, _, a, b]) => if let some r ← both ``upper_add (· + ·) a b then return some r
+  | _ => pure ()
   let some (k, h) ← (try numberUpper (Rounds.numOf n v) catch _ => pure none) | return none
-  if k + 1 < 2 ^ (n / 2) then return some (k, mkExpectedPropHint h (leE (Rounds.numOf n v) (mkNatLit k))) else return none
+  if k + 1 < 2 ^ (n / 2) then return some (k, mkExpectedPropHint h (le k)) else return none
 
 /-- A whole register that was put together from the input. It gets its name at once, before anything is computed with it: the contract reads the
 same bytes as a number, and from then on both speak of one word. -/
