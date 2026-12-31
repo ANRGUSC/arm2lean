@@ -153,9 +153,12 @@ python3 examples/functions/run.py                    # all 34 example functions
    example), if there is a second store to the segment in an iteration, or if the end changes; `tests/fixtures/meters` has such loops. A loop whose code moves a store
    from one iteration to the next is not even tried. A counter whose value
    before the loop is unknown (an input, or a byte that the contract leaves open) gets no summary either: the start has to be a literal, given
-   by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A count of at most 64 iterations is unrolled as before. When this shape
-   starts the run with summaries, the other loops with at most 64 iterations are unrolled there too, and if that run fails, a last run
-   unrolls as before, without this shape and without the rule for later loops, in the time that is left.
+   by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A bound of at most 64 iterations never starts
+   the run with summaries for this shape. In a run with summaries that a counter in memory started, the other loops with at most 64 iterations are unrolled. In
+   one that the first shape started, a loop with a counter in memory gets a summary whatever its bound is, where it was unrolled before there was this shape.
+   If an attempt that used this shape fails, the goal may be one that only known counts settle (`tests/fixtures/pumps`: a quotient by the count). Then the
+   whole sequence of step 10 follows once more without this shape: unrolling, the summaries of the first shape, and the rest, also where summaries
+   are put off or come first, and all in the time that is left.
 
 13. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
    function, and on the inputs of one run every bit plane of the table is constant. That is what the kernel checks (`runsOk`: one shift and one mask for each run and

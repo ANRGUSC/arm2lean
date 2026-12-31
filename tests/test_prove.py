@@ -478,6 +478,19 @@ end veil
                 self.assertEqual(row['label'], 'unconditional', out)
                 self.assertRegex(out, rf'loops: {used} summaries')
 
+    def test_goals_that_only_known_counts_settle(self):
+        """The loop has a summary with its counter in memory, but the goal after it needs the count as a number. All that the prover did before there
+        was this shape follows: unrolling for any start data where a start byte was read (`pump_season`), and the summary of the long loop with
+        its counter in a register, after the pump (`pump_yard`) or before it (`yard_pump`)."""
+        sys.path.insert(0, str(ROOT / 'tests/fixtures/pumps'))
+        import pumps
+        for name, case in pumps.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                pumps.write(pathlib.Path(t), name)
+                row, out = self.run_tool(ROOT / f'tests/fixtures/pumps/{name}.elf', (pathlib.Path(t) / f'{name}.json').read_text(),
+                                         (pathlib.Path(t) / f'{name}.lean').read_text(), f'{name}.contract', '--witness', json.dumps(case[3]))
+                self.assertEqual((row['label'], row.get('claim')), ('unconditional', 'meets any data' if name == 'pump_season' else 'meets'), out)
+
     def test_loops_in_a_row_after_start_data(self):
         """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
         run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
