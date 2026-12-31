@@ -505,7 +505,7 @@ run_meta tryChain [(`one, mkConst ``False, mkConst ``True.intro), (`two, mkConst
             f = pathlib.Path(t) / 'c.lean'
             f.write_text(text)
             out, _, _, why = core.lean([f], [core.LIB], 120)
-        self.assertEqual((re.findall(r'info: (.*)', out), why), (['checked true 2', 'refused', 'refused', 'refused'], None), out)
+        self.assertEqual((out.strip().split('\n'), why), (['checked true 2', 'refused', 'refused', 'refused'], None))
 
     def test_goals_that_only_known_counts_settle(self):
         """The loop has a summary with its counter in memory, but the goal after it needs the count as a number. All that the prover did before there
