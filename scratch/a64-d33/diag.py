@@ -41,6 +41,16 @@ def main():
         print('  path ends', sum(l.startswith('post goal') for l in lines), 'splits', sum(l.startswith('split on') for l in lines))
         for l in lines:
             if re.match(r'^loop \d+: no summary: [a-z ]+', l): print('  ', re.match(r'^(loop \d+: no summary: [a-z ]+)', l).group(1))
+        t0 = t = None; walks = []; ends = []; misfits = 0; fails = []
+        for l in lines:
+            m = re.match(r'^(\d{5,}) (pc|value|tt)', l)
+            if m: t = int(m.group(1)); t0 = t0 or t
+            elif re.match(r'^walk \d+: \d+ questions', l) and t: walks.append(round((t - t0) / 1000, 1))
+            elif re.match(r'^walk \d+: #', l): misfits += 1; fails.append(re.sub(r'[^a-z ]', '', l.split(']')[-1])[:60])
+            elif l.startswith('post goal') and t: ends.append(round((t - t0) / 1000, 1))
+        print('  claims started', len(walks), 'at seconds', walks[:80], '| rounds that did not fit', misfits, fails[:4])
+        print('  contract goals', len(ends), '| last at', ends[-1:] , '| seconds of the log', round((t - t0) / 1000, 1) if t else None)
+        print('  arrivals at the return address', sum(p == 0 for p in pcs))
         i = o.find('error:')
         err = o[i:i + 200000] if i >= 0 else ''
         first = err.split('\n')[0]
