@@ -240,8 +240,10 @@ def residentMB : IO Nat := do
     return (((s.splitOn " ")[1]?.bind (·.toNat?)).getD 0) * 4 / 1024
   catch _ => return 0
 
-/-- Work with a limit in seconds and in memory, after which it is interrupted, in all its threads. -/
-def withBudget (secs mb : Nat) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
+/-- Work with a limit in seconds and in memory, after which it is interrupted, in all its threads. The messages of the proof have the `note`: nothing
+else in the prover sets a limit of this kind. -/
+def withBudget (secs mb : Nat) (note : String) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
+  logInfo note
   let tk ← IO.CancelToken.new
   let over ← IO.mkRef false
   discard <| IO.asTask (prio := .dedicated) do

@@ -2100,6 +2100,8 @@ def roundsRun : TacticM Unit := do
 def oldWay : Nat := 40
 /-- The same for memory in MB: about half of what a proof may use. -/
 def oldWayMB : Nat := 3000
+/-- Every proof with such a limit says so in its messages. -/
+def budgetNote : String := "recursive precondition and a loop: the proof without rounds had a limit"
 
 /-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, for `oldWay` seconds and
 up to `oldWayMB`. If the run by rounds
@@ -2110,12 +2112,11 @@ def a64Go (mode : RunMode) : TacticM Unit := do
     a64Run mode
   unless mode != .summaries && (← roundsMayHelp) do return ← old
   let saved ← saveState
-  logInfo m!"recursive precondition and a loop: {oldWay} s or {oldWayMB} MB for the proof without rounds"
-  let .error ex ← withBudget oldWay oldWayMB old | return
+  let .error ex ← withBudget oldWay oldWayMB budgetNote old | return
   let why ← ex.toMessageData.toString
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
   saved.restore
-  let note : TacticM Unit := logInfo m!"recursive precondition and a loop: the proof without rounds ended after {if ex.isInterrupt then "its limit" else "an error"}"
+  let note : TacticM Unit := logInfo m!"{budgetNote} {if ex.isInterrupt then "and was cut off" else "and failed"}"
   try roundsRun; note; logInfo m!"proved by rounds" catch ex' =>
     a64Log fun _ => return s!"{← IO.monoMsNow} rounds: failed: {← ex'.toMessageData.toString}"
     saved.restore

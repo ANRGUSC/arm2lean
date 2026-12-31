@@ -461,8 +461,9 @@ end veil
         self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
 
     def test_rounds(self):
-        """The run by rounds is for a recursive precondition and a loop, and nothing else, and it comes after the proof without rounds."""
-        kind, by = 'recursive precondition and a loop', 'proved by rounds'
+        """The run by rounds is for a recursive precondition and a loop, and nothing else, and it comes after the proof without rounds.
+        Only a function of this kind has a limit for the proof without rounds: `withBudget` sets it, and always writes this message."""
+        kind, by = 'recursive precondition and a loop: the proof without rounds had a limit', 'proved by rounds'
         def example(name, text=None):
             return self.run_tool(EX / f'elf/{name}.elf', (EX / f'contracts/{name}.json').read_text(),
                                  text or (EX / f'contracts/{name}.lean').read_text(), f'{name}.contract')
@@ -473,8 +474,15 @@ end veil
             with self.subTest('of this kind, and proved without rounds', name=name):
                 row, out = example(name)
                 self.assertEqual((row['label'], kind in out, by in out), ('unconditional', True, False), out)
-        with self.subTest('a loop, but no recursion'):
-            row, out = example('sum8')
+        for name in ('sum8', 'find_first', 'spread_bytes'):  # unrolled, by a summary, and with three runs
+            with self.subTest('a loop, but no recursion: no limit', name=name):
+                row, out = example(name)
+                self.assertEqual((row['label'], kind in out, by in out), ('unconditional', False, False), out)
+        with self.subTest('recursion in the postcondition only: no limit'):
+            text = (EX / 'contracts/sum8.lean').read_text()
+            new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace('o.ret.toNat == ', 'down 2 && o.ret.toNat == ')
+            self.assertEqual(new.count('down'), 3)
+            row, out = example('sum8', new)
             self.assertEqual((row['label'], kind in out), ('unconditional', False), out)
         with self.subTest('recursion, but no loop'):
             text = (EX / 'contracts/clamp_u32.lean').read_text()
