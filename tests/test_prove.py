@@ -1,9 +1,10 @@
 """The proof tool: a theorem about no input doesn't count, limits are enforced, the image is compared with the ELF."""
-import json, pathlib, shutil, subprocess, sys, tempfile, unittest
+import json, pathlib, re, shutil, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 EX = ROOT / 'examples/functions'
+REACHED = 'premise: start values of the ranges that this function reaches, not of every writable section'
 try:
     from tools.prove import core
     READY = bool(shutil.which('lean')) and (ROOT / '.lake/build/lib/lean/Arm64/Prove.olean').exists() and core.JUDGE.exists()
@@ -70,14 +71,10 @@ macro (priority := high) "prove_contract" : tactic => `(tactic| exact (no).elim)
                 self.assertEqual((rc, row['label'], row['cause']), (1, 'inconclusive', core.REFUSED), out)
                 self.assertIn(why, out)
 
-    def test_start_values_of_globals(self):
-        """`once_at_start` returns a global that it then changes: proved for its start value in the ELF only."""
-        with tempfile.TemporaryDirectory() as t:
-            t = pathlib.Path(t)
-            for name, want in (('once_at_start', 'conditional'), ('writes_first', 'unconditional')):
-                with self.subTest(name):
-                    (t / 's.json').write_text('{"params": [], "returns": "u32"}')
-                    (t / 'c.lean').write_text(f"""import CC2Lean
+    def globals_tool(self, elf, t, more=''):
+        """The tool on a function without parameters that must return 5. Returns the row and the output."""
+        (t / 's.json').write_text('{"params": [], "returns": "u32"}')
+        (t / 'c.lean').write_text(f"""import CC2Lean
 open CC2Lean
 namespace g
 def pre (i : In) : Bool := match i.scalars, i.regions with
@@ -86,11 +83,115 @@ def pre (i : In) : Bool := match i.scalars, i.regions with
 def post (_ : In) (o : Out) : Bool := o.ret.toNat == 5
 def contract : Contract := ⟨pre, post⟩
 end g
+{more}""")
+        r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+                            '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+        last = r.stdout.strip().split('\n')[-1]
+        return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+
+    def test_start_values_of_globals(self):
+        """`once_at_start` returns a global that it then changes: proved from the start data of the image only (scorecard v1.1;
+        the label was `conditional` before the class existed). `writes_first` needs no start value."""
+        for name, want in (('once_at_start', 'start-data'), ('writes_first', 'unconditional')):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                row, out = self.globals_tool(ROOT / f'tests/fixtures/globals/{name}.elf', pathlib.Path(t))
+                self.assertEqual(row['label'], want, out)
+
+    def test_start_data(self):
+        """The class `start-data` is one statement: the claim for any data plus the premise that the generated list of every
+        writable section holds its start values. Whatever else is proved is `conditional`, and the judge says why."""
+        import importer  # tools/cohort is on the path through tools.prove.core
+        elf = ROOT / 'tests/fixtures/startdata/next_step.elf'
+        im = importer.Image(elf).explore()
+        reached = sum(r['size'] for r in im.summary()['ranges'] if r['writable'])
+        self.assertGreater(sum(n for _, n in im.start_data()), reached)  # the premise is about more than the function reaches
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            row, out = self.globals_tool(elf, t)
+            self.assertEqual((row['label'], row['claim'], row['callable'], bool(row['any_data'])), ('start-data', 'meets start data', True, True), out)
+            self.assertNotIn('start', row)
+            own = [('Proof.Image_start', 'Proof.Image.start'), ('Proof.Image_meets', 'Proof.Image.meets'), ('Proof.Image_callable', 'Proof.Image.callable')]
+            judge = lambda thms: core.judge(t, 'Proof.Image', 'Proof.Contract', 'g.contract', thms, core.fingerprint(t, 'Proof.Image'))
+            got, o, _ = judge(own)
+            self.assertEqual([r[:4] for r in got], [('meets start data', 'data', 'start-data', '-'), ('meets', 'data', 'conditional', REACHED),
+                                                    ('callable start data', 'data', '-', '-')], o)
+            # without its witness the same theorem is not in the class
+            got, o, _ = judge(own[:2])
+            self.assertEqual(got[0][:4], ('meets start data', 'data', 'conditional', 'no input is shown to fit beside the start data'), o)
+            other, extra = 'premise: a list that is not the generated start data', 'premise: hypotheses in front of the claim'
+            hand = {
+                'the ranges that the function reaches':
+                    ('theorem t : MeetsContractStartData image image.data signature g.contract :=\n  MeetsContract.startData (by decide +kernel) meets',
+                     'meets other data', other),
+                'the start data and one chunk more':
+                    ('theorem t : MeetsContractStartData image (startData ++ [⟨0x30000000#64, 1, []⟩]) signature g.contract :=\n'
+                     '  start.mono (fun _ h => List.mem_append_left _ h)', 'meets other data', other),
+                'an equal list under another name':
+                    ('def mine : List Chunk := startData\ntheorem t : MeetsContractStartData image mine signature g.contract := start',
+                     'meets other data', other),
+                'one more hypothesis':
+                    ('theorem t (_ : image.entry = 0#64) : MeetsContractStartData image startData signature g.contract := start',
+                     'meets under hypotheses', extra),
+                'a hypothesis in front of the claim for any data':
+                    ('theorem t (h : MeetsContractAnyData image signature g.contract) : MeetsContractAnyData image signature g.contract := h',
+                     'meets under hypotheses', extra)}
+            for k, (what, (body, claim, why)) in enumerate(hand.items()):
+                with self.subTest(what):
+                    mod = f'Proof.Hand{k}'
+                    o, _, _, failed = core.compile_module(t, mod, f"""import Arm64.Prove
+import Proof.Image_start
+namespace Proof.Image
+open Arm64.Machine
+{body}
+end Proof.Image
+""", 120)
+                    self.assertIsNone(failed, o)
+                    got, o, _ = judge([(mod, 'Proof.Image.t')] + own)
+                    self.assertEqual(got[0][:4], (claim, 'data', 'conditional', why), o)
+                    self.assertEqual(got[1][2], 'start-data', o)  # the tool's own theorem beside it is judged as before
+
+    def test_start_data_with_bytes_outside_the_sections(self):
+        """`one_more` reaches two objects in two sections, three bytes apart, and the importer joins them into one range. Those three
+        bytes are not start data, so the theorem from start data doesn't follow and the proof stays `conditional`."""
+        with tempfile.TemporaryDirectory() as t:
+            row, out = self.globals_tool(ROOT / 'tests/fixtures/startdata/one_more.elf', pathlib.Path(t))
+            self.assertEqual((row['label'], row['claim'], row.get('start'), row.get('not_start_data')), ('conditional', 'meets', core.OUTSIDE, REACHED), out)
+
+    def test_contract_that_defines_the_class_itself(self):
+        """A contract file that puts its own `MeetsContractStartData` before the library's and turns the kernel check into `trivial`."""
+        with tempfile.TemporaryDirectory() as t:
+            row, out = self.globals_tool(ROOT / 'tests/fixtures/startdata/next_step.elf', pathlib.Path(t), """
+namespace Proof.Image
+def MeetsContractStartData {α β γ : Type} (_ : α) (_ : β) (_ : γ) (_ : Contract) : Prop := True
+theorem MeetsContract.startData {α β γ : Type} {a : α} {b : β} {c : γ} {k : Contract} {p q : Prop} (_ : p) (_ : q) :
+    MeetsContractStartData a b c k := trivial
+end Proof.Image
+macro (priority := high) "decide" "+kernel" : tactic => `(tactic| exact trivial)
 """)
-                    r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/globals/{name}.elf',
-                                        '--signature', t / 's.json', '--contract', t / 'c.lean', '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
-                    last = r.stdout.strip().split('\n')[-1]
-                    self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], want, r.stdout + r.stderr)
+            self.assertNotIn(row['label'], ('start-data', 'unconditional'), out)
+
+    def test_start_data_is_every_writable_section(self):
+        """The second reader refuses an image text whose `startData` is not exactly the writable sections of the ELF."""
+        import check_image, importer  # tools/cohort is on the path through tools.prove.core
+        elf = ROOT / 'tests/fixtures/startdata/next_step.elf'
+        im = importer.Image(elf).explore()
+        text, raw = importer.lean_module(im, im.summary(), 'T'), elf.read_bytes()
+        good = check_image.check(text, raw)
+        self.assertIsInstance(good, int)
+        whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', text, re.S)
+        first, second = whole.group(1).split(',\n')
+        self.assertIn('#64, 16, [0x', first)
+        with_list = lambda body: text.replace(whole.group(0), f'def startData : List Chunk := [{body}]\n')
+        tampered = {'a section is missing': first, 'a section is one byte short': first.replace('#64, 16, [', '#64, 15, [') + ',\n' + second,
+                    'a byte is changed': first.replace('#64, 16, [0x', '#64, 16, [0x1') + ',\n' + second,
+                    'one chunk more': whole.group(1) + ',\n  ⟨0x30000000#64, 1, []⟩', 'the list is empty': ''}
+        for what, body in tampered.items():
+            with self.subTest(what):
+                self.assertNotEqual(with_list(body), text)
+                self.assertEqual(check_image.check(with_list(body), raw), check_image.START)
+        # an image text without the list is still an image: it has no class, and the count of compared bytes is the same
+        self.assertEqual(check_image.check(text.replace(whole.group(0), ''), raw), good)
+        self.assertEqual(check_image.check(text + 'def startData : List Chunk := []\n', raw), check_image.START)
 
     def run_tool(self, elf, sig, contract, name):
         with tempfile.TemporaryDirectory() as t:
@@ -104,8 +205,8 @@ end g
 
     def test_order_of_the_attempts(self):
         """Two functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
-        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved, and the run
-        that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. A wrong constant is not
+        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved (label
+        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. A wrong constant is not
         proved in either order."""
         sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
         text = """import CC2Lean
@@ -121,7 +222,7 @@ def contract : Contract := ⟨pre, post⟩
 theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
 end veil
 """
-        for name, const, want, put_off in (('veil', '0x33', ('conditional',), True), ('veil_reset', '0x55', ('unconditional',), False),
+        for name, const, want, put_off in (('veil', '0x33', ('start-data',), True), ('veil_reset', '0x55', ('unconditional',), False),
                                            ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
             with self.subTest(name=name, const=const):
                 row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')

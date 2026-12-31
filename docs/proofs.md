@@ -11,18 +11,49 @@ contract allows fits into memory. It looks for one at the edges of the types, or
 
 **Globals.** `MeetsContract` starts with the values that the ELF gives to writable globals. If the image has such data, the tool first tries
 `MeetsContractAnyData` (`Arm64/Machine/AnyData.lean`): the same claim for any bytes in them, from which `MeetsContract` follows. Only that one is
-`unconditional`. If only `MeetsContract` can be proved, the label is `conditional`, with the cause "start values of globals".
-The order of the work inside the time limit: the stronger claim first. If its run without loop summaries (10.) has read a byte of writable data as the call
+`unconditional`.
+
+**Start data** (second class of scorecard v1.1, added on 2026-12-31, after development results were known). If only `MeetsContract` can be
+proved, the tool derives one more theorem from it, `MeetsContractStartData image startData signature contract`
+(`Arm64/Machine/StartData.lean`). It is `MeetsContractAnyData` with exactly one more premise: every chunk of `startData` holds its start
+value at entry. `startData` is a constant of the generated image module: every allocated, writable, non-empty section of the ELF, whole
+(`.data` with its bytes, `.bss` as zeros), whatever the function reaches. The importer writes it from the ELF alone, the second reader
+compares it with the section headers and the load segments, and no hand takes part. The label is `start-data`, and it is counted beside
+`unconditional`, never added to it.
+- The step from `MeetsContract` is the lemma `MeetsContract.startData`. Its side condition, that every byte `MeetsContract` fixes lies in a
+  writable section with the same value, is evaluated by the kernel. `MeetsContract` fixes fewer bytes (only the ranges that the function
+  reaches), so it is the stronger theorem; its premise differs from function to function, which is why it is not the class.
+- A `start-data` row also needs `CallableStartData image startData signature contract`: some allowed input fits into memory beside the image
+  and beside all start data, so an entry state that meets every premise exists (`CallableStartData.entry`). A placement with a region on a
+  writable byte that the function never reaches is outside the theorem.
+- What the theorem covers: a call in a state where the image's writable memory is as the ELF sets it. It says nothing about other start
+  states. Nothing shows that a caller is in such a state, and a function that changes this memory (a counter, an allocator) leaves the
+  premise false for its next call.
+- Cost of the side condition in the kernel: zeros are compared by their bounds, stored bytes block by block where a reached range starts a
+  whole number of 1024-byte blocks into its section (64 KB of nonzero bytes: 0.6 s for the whole file on a hosted runner), and one by one
+  otherwise (60 KB: 22 s and 3.3 GB). The step runs in the 15 s that the tool keeps back, so a function that reaches tens of kilobytes of
+  initialised data from the middle of a section stays `conditional`, with `start` = "time limit".
+- Anything else stays `conditional` and is never counted. The row says why in `not_start_data` and `start`: a reached range holds bytes
+  outside the writable sections (padding between two sections that the importer joined into one range), no input was shown to fit, the
+  ELF has no usable list (a thread-local, unloaded or overlapping writable section), or the small theorems ran out of time.
+- Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
+  whether it holds.
+
+**Order of the two claims.** The stronger claim comes first. If its run without loop summaries (10.) has read a byte of writable data as the call
 finds it, an unknown byte in that claim, and fails, its run with summaries waits (`prove_contract_early`): `MeetsContract` is tried next, and then the stronger claim
 once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt as `upgrade_seconds`.
-It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then `upgrade_seconds` is 0, and the label `conditional` says
-that the stronger claim failed without summaries and had no time with them. A first attempt that reads no start data, or that
+It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then `upgrade_seconds` is 0, and
+the stronger claim has failed without summaries and had no time with them. A first attempt that reads no start data, or that
 needs no second run, goes as before: no run of the old order is left out, and only an attempt that has read start data changes its place.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
 initialisers. It has the kernel check the image, the contract and the proof again on top of the library alone, compares the type of the
-theorem as an expression with the claim about the image, signature and contract of the expected modules, and collects the axioms itself. Hashes show that
+theorem as an expression with the claims about the image, signature and contract of the expected modules, collects the axioms itself and
+decides the label (`label` in `CheckMain.lean`; the Python driver copies it). `start-data` is the label of the one statement above with the
+generated list, judged together with its witness. The same statement with any other list (a part of it, a longer one, an equal one under
+another name) or a claim behind extra hypotheses is `conditional`, with the reason in its line. Three lemmas beside `label` are checked at
+every build: `start-data` is given to that statement only, the two older claims are labelled as before, and nothing else is `unconditional`. Hashes show that
 the compiled library, the judge and the image didn't change while the contract was compiled. A contract still runs as code while Lean
 compiles it, so compile only contracts that you would run.
 
@@ -80,7 +111,7 @@ the tool reports the cause.
 ## Results
 
 `evidence/proofs-dev.json` has the label, claim, time, memory, axioms or cause for each of the 50 development functions, with the hashes of ELF, signature and contract, the commits of prover and runner, and the limits. Labels are `unconditional` (proved, and
-not empty), `conditional` (proved for the start values of globals in the ELF only), `contradicted` (the negation is proved: the code disagrees with its documentation) and `inconclusive`. Counts are in
+not empty), `start-data` (proved from the start data of the whole image, see above), `conditional` (proved under another premise about the image's data; not counted), `contradicted` (the negation is proved: the code disagrees with its documentation) and `inconclusive`. Counts are in
 its `totals`.
 
 ```sh
