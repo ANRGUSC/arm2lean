@@ -38,3 +38,5 @@ void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k 
 #include "tables.h"
 uint32_t shade_of(uint32_t level) { return level < 16384 ? shade_tab[level] : 255; }
 uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 8] + (code & 255)] : 7; }
+/* a signed argument: no grade below zero, a table up to 4095 points, 9 beyond */
+uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }

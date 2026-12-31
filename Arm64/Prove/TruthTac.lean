@@ -1019,9 +1019,16 @@ partial def boundsBool (hyps : Array Expr) (cache : IO.Ref (Std.HashMap Expr (Op
 
 /-- For a condition `b = true`: a proof of it or of its negation, if bounds of the numbers in `b` decide it. -/
 def boundsDecide (c : Expr) (hyps : Array Expr) : MetaM (Option (Bool × Expr)) := do
+  let cache ← IO.mkRef {}
+  if c.isAppOf ``LE.le || c.isAppOf ``LT.lt then
+    -- a comparison itself
+    let some inst ← (try some <$> synthInstance (mkApp (mkConst ``Decidable) c) catch _ => pure none : MetaM (Option Expr)) | return none
+    match ← boundsBool hyps cache (mkApp2 (mkConst ``Decidable.decide) c inst) with
+    | some (true, h) => return some (true, ← mkAppM ``of_decide_eq_true #[h])
+    | some (false, h) => return some (false, ← mkAppM ``of_decide_eq_false #[h])
+    | none => return none
   let some (_, b, tt) := c.eq? | return none
   unless tt.isConstOf ``true do return none
-  let cache ← IO.mkRef {}
   match ← boundsBool hyps cache b with
   | some (true, h) => return some (true, h)
   | some (false, h) => return some (false, ← mkAppM ``Bool.ne_true_of_eq_false #[h])
