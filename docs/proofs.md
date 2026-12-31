@@ -149,7 +149,8 @@ python3 examples/functions/run.py                    # all 28 example functions
    value is linear in the index. The state at the head is the contents before the loop with one such store on top. The bound comes from the
    condition to stay in the loop, "the counter is not `y`", also where only the low bits are compared, with a number beside it where the facts
    give one. The same induction proves that the counter meets `y`, so the loop ends. A loop has no summary of this shape if the bound is not kept (a step of 2, for
-   example), if there is a second store to the segment in an iteration, or if the end changes; `tests/fixtures/meters` has such loops. A counter whose value
+   example), if there is a second store to the segment in an iteration, or if the end changes; `tests/fixtures/meters` has such loops. A loop whose code moves a store
+   from one iteration to the next is not even tried. A counter whose value
    before the loop is unknown (an input, or a byte that the contract leaves open) gets no summary either: the start has to be a literal, given
    by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A count of at most 64 iterations is unrolled as before. When this shape
    starts the run with summaries, the other loops with at most 64 iterations are unrolled there too, and if that run fails, a last run
