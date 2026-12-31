@@ -25,5 +25,5 @@ uint32_t try_lock(uint8_t *p) {
 void number_bytes(uint8_t *p, uint64_t len) { for (uint64_t i = 0; i < len; i++) p[i] = (uint8_t)i; }
 void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len--) *to++ = (uint8_t)~*from++; }
 void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }
-/* a count that is a shift by an argument: its bound is known once the exponent is */
-void stamp_run(uint8_t *p, uint8_t order, uint8_t v) { uint64_t len = UINT64_C(3) << order; for (uint64_t i = 0; i < len; i++) p[i] = v; }
+/* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
+void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }
