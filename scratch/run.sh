@@ -12,6 +12,6 @@ for n in "$@"; do
     --contract examples/functions/contracts/$n.lean --name $n.contract --out /tmp/adhoc-$n > /tmp/$n.out 2>&1
   echo "example $n exit $?"
   tail -1 /tmp/$n.out | python3 -c "import sys,json; l=sys.stdin.read(); d=json.loads(l[:l.rindex('}')+1]); print('example row', 'label', d.get('label'), 'cause', d.get('cause'), 'seconds', d.get('seconds'), 'peak', d.get('peak_mb'), 'check', d.get('check_seconds'))"
-  grep -E "^kernel|tt:|nodes done|^open" /tmp/$n.log | cut -c1-300 | tail -150 > "$ADHOC_OUT/$n.short"
+  grep -E "^kernel|tt:|nodes done|^open|^omega over|^bounds" /tmp/$n.log | cut -c1-300 | tail -150 > "$ADHOC_OUT/$n.short"
   tail -40 /tmp/$n.out | cut -c1-400 > "$ADHOC_OUT/$n.out"
 done
