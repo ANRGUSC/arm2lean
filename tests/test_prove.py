@@ -468,7 +468,7 @@ end veil
         for contract, used in ((text, 1), (few, 0)):
             with self.subTest(used):
                 row, out = self.run_tool(EX / 'elf/dim_lamp.elf', sig, contract, 'dim_lamp.contract',
-                                         '--witness', '{"scalars": [250], "regions": [[1, 4, 255, 0]]}')
+                                         '--witness', '{"scalars": [250], "regions": ["0104ff00"]}')
                 self.assertEqual(row['label'], 'unconditional', out)
                 self.assertRegex(out, rf'loops: {used} summaries')
 
