@@ -297,7 +297,7 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
         for name, claim in ([('meets_any', 'MeetsContractAnyData')] if data else []) + [('meets', 'MeetsContract')]:
             # only an attempt that is followed by another one may put its summaries off
             tactic = 'prove_contract_early' if name == 'meets_any' else 'prove_contract'
-            was = row['seconds']
+            was, had = row['seconds'], put_off
             t, why, o = attempt(name, theorem(mod, contract_mod, contract, 'meets', claim, tactic), end - time.time() - keep)
             if put_off:
                 # The stronger claim once more, now with loop summaries: no run of the old order is left out. It is the route that the proof
@@ -348,7 +348,8 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
                     return dict(row, label=label, cause=GLOBALS, claim=what, axioms=axioms, not_start_data=note, **more), '\n'.join(log), f
                 return dict(row, label='inconclusive', cause=REFUSED), '\n'.join(log), f
             # the later attempt is about the weaker claim, so its cause is the one to report, unless there was no time for it
-            open_ = open_ if open_ and why == 'time limit' and not o else why if why in ('time limit', 'memory limit') else cause(o)
+            # (an attempt that put its summaries off has left the time to this one)
+            open_ = open_ if open_ and why == 'time limit' and not o and not had else why if why in ('time limit', 'memory limit') else cause(o)
     t, why, o = attempt('fails', theorem(mod, contract_mod, contract, 'fails', '¬ MeetsContract',
                                          f'refute_contract_with {given}' if given else 'refute_contract'), seconds if given else max(keep, 1))
     if t:
