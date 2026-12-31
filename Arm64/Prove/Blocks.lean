@@ -406,4 +406,31 @@ theorem tn_toInt_toNat {w : Nat} (x : BitVec w) : x.toInt.toNat = if 2 * x.toNat
   · simp only [if_pos h]; omega
   · simp only [if_neg h]; omega
 
+theorem shr_ge {w : Nat} {x : BitVec w} {c n : Nat} (h : n ≤ (x >>> c).toNat) : n ≤ x.toNat / 2 ^ c := by
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow] at h; exact h
+theorem shr_gt {w : Nat} {x : BitVec w} {c n : Nat} (h : n < (x >>> c).toNat) : n < x.toNat / 2 ^ c := by
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow] at h; exact h
+
+/-! ### Comparisons with literals that a bound of the term decides -/
+
+theorem le_of_lb {c L t : Nat} (hc : Nat.ble c L = true) (h : L ≤ t) : c ≤ t := Nat.le_trans (Nat.le_of_ble_eq_true hc) h
+theorem lt_of_lb {c L t : Nat} (hc : Nat.ble (c + 1) L = true) (h : L ≤ t) : c < t := Nat.le_trans (Nat.le_of_ble_eq_true hc) h
+theorem not_le_of_lb {c L t : Nat} (hc : Nat.ble (c + 1) L = true) (h : L ≤ t) : ¬ t ≤ c := Nat.not_le.2 (lt_of_lb hc h)
+theorem not_lt_of_lb {c L t : Nat} (hc : Nat.ble c L = true) (h : L ≤ t) : ¬ t < c := Nat.not_lt.2 (le_of_lb hc h)
+theorem le_of_ub {c U t : Nat} (hc : Nat.ble U c = true) (h : t ≤ U) : t ≤ c := Nat.le_trans h (Nat.le_of_ble_eq_true hc)
+theorem lt_of_ub {c U t : Nat} (hc : Nat.ble (U + 1) c = true) (h : t ≤ U) : t < c :=
+  Nat.lt_of_lt_of_le (Nat.lt_succ_of_le h) (Nat.le_of_ble_eq_true hc)
+theorem not_le_of_ub {c U t : Nat} (hc : Nat.ble (U + 1) c = true) (h : t ≤ U) : ¬ c ≤ t := Nat.not_le.2 (lt_of_ub hc h)
+theorem not_lt_of_ub {c U t : Nat} (hc : Nat.ble U c = true) (h : t ≤ U) : ¬ c < t := Nat.not_lt.2 (le_of_ub hc h)
+theorem band_ff_l {x y : Bool} (h : x = false) : (x && y) = false := by subst h; rfl
+theorem band_ff_r {x y : Bool} (h : y = false) : (x && y) = false := by subst h; cases x <;> rfl
+theorem band_tt {x y : Bool} (hx : x = true) (hy : y = true) : (x && y) = true := by subst hx hy; rfl
+theorem bor_tt_l {x y : Bool} (h : x = true) : (x || y) = true := by subst h; rfl
+theorem bor_tt_r {x y : Bool} (h : y = true) : (x || y) = true := by subst h; cases x <;> rfl
+theorem bor_ff {x y : Bool} (hx : x = false) (hy : y = false) : (x || y) = false := by subst hx hy; rfl
+theorem bnot_tt {x : Bool} (h : x = false) : (!x) = true := by subst h; rfl
+theorem bnot_ff {x : Bool} (h : x = true) : (!x) = false := by subst h; rfl
+theorem dec_tt' {p : Prop} [Decidable p] (h : p) : decide p = true := decide_eq_true h
+theorem dec_ff' {p : Prop} [Decidable p] (h : ¬ p) : decide p = false := decide_eq_false h
+
 end Arm64.Prove

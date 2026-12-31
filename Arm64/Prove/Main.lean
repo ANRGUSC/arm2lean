@@ -1301,6 +1301,12 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
         | .no h => if let some g ← viaFact g h then again g
                    return
         | .open_ =>
+          -- comparisons with literals that the bounds of the compared number decide
+          let hyps := (← getLCtx).foldl (init := #[]) fun (a : Array Expr) d => if d.isImplementationDetail then a else a.push d.toExpr
+          let hyps ← hyps.filterM fun h => do isProp (← inferType h)
+          if let some (_, h) ← boundsDecide c hyps then
+            if let some g ← viaFact g h then again g
+            return
           if (ty.eq?.map (·.1.isAppOf ``List)).getD false && depth < 9 then
             let (s1, s2) ← g.byCases c `h
             for s in #[s1, s2] do

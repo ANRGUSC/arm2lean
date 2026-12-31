@@ -572,7 +572,9 @@ partial def nodeFacts (st : TSt) (root : Nat) : MetaM (Array Expr) := do
     if seen.contains i then continue
     seen := seen.insert i
     let n := st.nodes[i]!
-    if n.prop then continue
+    if n.prop then
+      todo := todo ++ n.args
+      continue
     let ce (j : Nat) : Expr := st.nodes[n.args[j]!]!.e
     match n.k with
     | .tab f _ _ _ _ =>
@@ -848,6 +850,155 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
         saved.restore
         a64Log fun _ => return s!"tt: block rule not used: {← ex.toMessageData.toString}"
   return out
+
+/-! ### Conditions that bounds decide
+
+A condition built from comparisons of a number with literals, where the facts bound the number on one side of every
+literal: for an input beyond all the ranges that a contract lists, no table of inputs is needed. -/
+
+/-- Lower and upper bound of a number with proofs `L ≤ t` and `t ≤ U`, from the facts and what the term is made of. -/
+def boundsOf (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
+  let saved ← saveState
+  try
+    let (root, st) ← (rNat t).run { limit := 4096 }
+    let mut facts ← nodeFacts st root
+    for at_ in st.atoms do facts := facts.push at_.h
+    let mut los : Array Nat := #[]
+    let mut his : Array Nat := #[]
+    for at_ in st.atoms do his := his.push (2 ^ at_.w - 1)
+    for h in hyps do
+      let ty ← instantiateMVars (← inferType h)
+      let body := (ty.not?).getD ty
+      let some (lhs, rhs) := (match body.getAppFnArgs with
+        | (``LE.le, #[_, _, l, r]) => some (l, r)
+        | (``LT.lt, #[_, _, l, r]) => some (l, r)
+        | (``Eq, #[_, l, r]) => some (l, r)
+        | _ => none : Option (Expr × Expr)) | continue
+      let lty ← whnfR (← inferType lhs)
+      if lty.isConstOf ``Int then
+        -- a signed value: what it is as a number
+        let mut any := false
+        for s in [lhs, rhs] do
+          if s.isAppOfArity ``BitVec.toInt 2 then
+            facts := facts.push (← mkAppM ``BitVec.toInt_eq_toNat_cond #[s.appArg!])
+            any := true
+        if any then facts := facts.push h
+        continue
+      unless lty.isConstOf ``Nat do continue
+      let isLe := body.isAppOf ``LE.le
+      let shift (s : Expr) : Option (Expr × Nat) :=
+        if s.isAppOfArity ``BitVec.toNat 2 then
+          match s.appArg!.getAppFnArgs with
+          | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) =>
+            if cTy.isConstOf ``Nat then (c.nat? <|> c.rawNatLit?).map (y, ·) else none
+          | _ => none
+        else none
+      if ty.not?.isNone && !body.isAppOf ``Eq then
+        match shift lhs, shift rhs, rhs.nat? <|> rhs.rawNatLit?, lhs.nat? <|> lhs.rawNatLit? with
+        | some (_, c), _, some n, _ =>
+          facts := facts.push (← mkAppM (if isLe then ``shr_le else ``shr_lt) #[h])
+          his := his.push ((n + 1) * 2 ^ c - 1)
+          continue
+        | _, some (_, c), _, some n =>
+          facts := facts.push (← mkAppM (if isLe then ``shr_ge else ``shr_gt) #[h])
+          los := los.push ((if isLe then n else n + 1) * 2 ^ c)
+          continue
+        | _, _, some n, _ => his := his.push n
+        | _, _, _, some n => los := los.push (if isLe then n else n + 1)
+        | _, _, _, _ => pure ()
+      facts := facts.push h
+    let mut lo : Option (Nat × Expr) := none
+    for L in los.qsort (· > ·) do
+      if L == 0 then continue
+      if let some h ← omegaFacts facts (← mkAppM ``LE.le #[mkNatLit L, t]) then lo := some (L, h); break
+    let mut hi : Option (Nat × Expr) := none
+    for U in his.qsort (· < ·) do
+      if let some h ← omegaFacts facts (← mkAppM ``LE.le #[t, mkNatLit U]) then hi := some (U, h); break
+    return (lo, hi)
+  catch _ =>
+    saved.restore
+    return (none, none)
+
+/-- The value of a Boolean term that bounds of its numbers decide, with the proof of `e = value`. -/
+partial def boundsBool (hyps : Array Expr) (cache : IO.Ref (Std.HashMap Expr (Option (Nat × Expr) × Option (Nat × Expr)))) (e : Expr) :
+    MetaM (Option (Bool × Expr)) := do
+  let e := e.consumeMData
+  let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
+  let bounds (t : Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
+    if let some b := (← cache.get)[t]? then return b
+    let b ← boundsOf t hyps
+    cache.modify (·.insert t b)
+    return b
+  let lit (x : Expr) : Option Nat := x.nat? <|> x.rawNatLit?
+  -- a comparison: `some (true, proof of p)` or `some (false, proof of ¬ p)`
+  let cmp (isLe : Bool) (a b : Expr) : MetaM (Option (Bool × Expr)) := do
+    match lit a, lit b with
+    | none, some c =>
+      -- `t ≤ c` or `t < c`
+      let (lo, hi) ← bounds a
+      if let some (U, hU) := hi then
+        if isLe && U ≤ c then return some (true, mkAppN (mkConst ``le_of_ub) #[b, mkNatLit U, a, rflB, hU])
+        if !isLe && U < c then return some (true, mkAppN (mkConst ``lt_of_ub) #[b, mkNatLit U, a, rflB, hU])
+      if let some (L, hL) := lo then
+        if isLe && c < L then return some (false, mkAppN (mkConst ``not_le_of_lb) #[b, mkNatLit L, a, rflB, hL])
+        if !isLe && c ≤ L then return some (false, mkAppN (mkConst ``not_lt_of_lb) #[b, mkNatLit L, a, rflB, hL])
+      return none
+    | some c, none =>
+      -- `c ≤ t` or `c < t`
+      let (lo, hi) ← bounds b
+      if let some (L, hL) := lo then
+        if isLe && c ≤ L then return some (true, mkAppN (mkConst ``le_of_lb) #[a, mkNatLit L, b, rflB, hL])
+        if !isLe && c < L then return some (true, mkAppN (mkConst ``lt_of_lb) #[a, mkNatLit L, b, rflB, hL])
+      if isLe && c == 0 then return some (true, mkApp (mkConst ``Nat.zero_le) b)
+      if let some (U, hU) := hi then
+        if isLe && U < c then return some (false, mkAppN (mkConst ``not_le_of_ub) #[a, mkNatLit U, b, rflB, hU])
+        if !isLe && U ≤ c then return some (false, mkAppN (mkConst ``not_lt_of_ub) #[a, mkNatLit U, b, rflB, hU])
+      return none
+    | _, _ => return none
+  match e.getAppFnArgs with
+  | (``Bool.true, _) => return some (true, ← mkEqRefl e)
+  | (``Bool.false, _) => return some (false, ← mkEqRefl e)
+  | (``Bool.and, #[x, y]) =>
+    let rx ← boundsBool hyps cache x
+    if let some (false, hx) := rx then return some (false, mkApp3 (mkConst ``band_ff_l) x y hx)
+    let ry ← boundsBool hyps cache y
+    if let some (false, hy) := ry then return some (false, mkApp3 (mkConst ``band_ff_r) x y hy)
+    match rx, ry with
+    | some (true, hx), some (true, hy) => return some (true, mkApp4 (mkConst ``band_tt) x y hx hy)
+    | _, _ => return none
+  | (``Bool.or, #[x, y]) =>
+    let rx ← boundsBool hyps cache x
+    if let some (true, hx) := rx then return some (true, mkApp3 (mkConst ``bor_tt_l) x y hx)
+    let ry ← boundsBool hyps cache y
+    if let some (true, hy) := ry then return some (true, mkApp3 (mkConst ``bor_tt_r) x y hy)
+    match rx, ry with
+    | some (false, hx), some (false, hy) => return some (false, mkApp4 (mkConst ``bor_ff) x y hx hy)
+    | _, _ => return none
+  | (``Bool.not, #[x]) =>
+    match ← boundsBool hyps cache x with
+    | some (true, hx) => return some (false, mkApp2 (mkConst ``bnot_ff) x hx)
+    | some (false, hx) => return some (true, mkApp2 (mkConst ``bnot_tt) x hx)
+    | none => return none
+  | (``Decidable.decide, #[p, inst]) =>
+    let r ← (match p.getAppFnArgs with
+      | (``LE.le, #[ty, _, a, b]) => do if (← whnfR ty).isConstOf ``Nat then cmp true a b else pure none
+      | (``LT.lt, #[ty, _, a, b]) => do if (← whnfR ty).isConstOf ``Nat then cmp false a b else pure none
+      | _ => pure none : MetaM (Option (Bool × Expr)))
+    match r with
+    | some (true, h) => return some (true, mkApp3 (mkConst ``dec_tt') p inst h)
+    | some (false, h) => return some (false, mkApp3 (mkConst ``dec_ff') p inst h)
+    | none => return none
+  | _ => return none
+
+/-- For a condition `b = true`: a proof of it or of its negation, if bounds of the numbers in `b` decide it. -/
+def boundsDecide (c : Expr) (hyps : Array Expr) : MetaM (Option (Bool × Expr)) := do
+  let some (_, b, tt) := c.eq? | return none
+  unless tt.isConstOf ``true do return none
+  let cache ← IO.mkRef {}
+  match ← boundsBool hyps cache b with
+  | some (true, h) => return some (true, h)
+  | some (false, h) => return some (false, ← mkAppM ``Bool.ne_true_of_eq_false #[h])
+  | none => return none
 
 /-- Proof of `P` from its truth table over at most `maxBits` input bits. `hyps` are proofs of facts that may be used.
 With `free` the facts may bring inputs of their own. `narrow e` gives a bound `e < 2 ^ k` that is better than the width. -/
