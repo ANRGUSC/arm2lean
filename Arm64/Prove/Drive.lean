@@ -1938,7 +1938,15 @@ where
           let some hi ← omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n]) | continue
           -- the table lies in one piece of the image, so every entry is in the image
           let hk := mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl]
-          return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
+          -- with A64SYNC the parts are theorems of their own, to time their checks
+          let (hi, hs', hk, pA') ← if (← IO.getEnv "A64SYNC").isSome then do
+              let hi ← auxThm "table index below the length" (← inferType hi) hi
+              let hs' ← auxThm "table index a multiple of the entry size" (← inferType hs) hs
+              let hk ← auxThm "table in the image" (← inferType hk) hk
+              let pA' ← auxThm "table address" (← inferType pA) pA
+              pure (hi, hs', hk, pA')
+            else pure (hi, hs, hk, pA)
+          return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA'), (`hi, hi), (`hs, hs'), (`hk, hk)]))
       return none
     if let some r ← attempt then return r
     -- the index holds a value of another table: that value is at most the largest entry of its table

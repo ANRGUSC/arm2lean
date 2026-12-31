@@ -535,7 +535,7 @@ def omegaFacts (facts : Array Expr) (goal : Expr) : MetaM (Option Expr) := do
 
 /-- A theorem of its own. With `A64SYNC` the kernel's check is waited for and its time is logged. -/
 def auxThm (what : String) (ty h : Expr) : MetaM Expr := do
-  if (← IO.getEnv "A64SYNC").isSome && what == "path" then a64Log fun _ => return s!"{← IO.monoMsNow} path: to be added"
+  if (← IO.getEnv "A64SYNC").isSome && (what == "path" || what.startsWith "table") then a64Log fun _ => return s!"{← IO.monoMsNow} path: to be added, {what}"
   let r ← mkAuxTheorem ty h (zetaDelta := true)
   if (← IO.getEnv "A64SYNC").isSome then
     if what == "path" then a64Log fun _ => return s!"{← IO.monoMsNow} path: waiting for the kernel"
