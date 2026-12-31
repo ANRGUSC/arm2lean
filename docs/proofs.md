@@ -25,7 +25,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 24 example functions
+python3 examples/functions/run.py                    # all 23 example functions
 ```
 
 ## How it works

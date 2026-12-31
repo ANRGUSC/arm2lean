@@ -1917,8 +1917,14 @@ where
     -- the bytes of the image from there on, if they are few
     let some room := (List.range 16385).find? fun j => j == 16384 || j % sz.bytes == 0 && !codeHas img (BitVec.ofNat 64 (j + k)) sz.bytes | throwError "table"
     let attempt : Y (Option Expr) := do
+      -- the bound of the index from the bounds of its parts, by lemmas, if that is enough for some length
+      let upper? ← numberUpper iN
       for n in ([64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384].filter (· < room)) ++ [room] do
-        let some hi ← omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n]) | continue
+        let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
+        let some hi ← (do
+          if let some (u, hu) := upper? then
+            if u < n then return some (mkExpectedPropHint (mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkNatLit n, hu, boolRfl]) ltE)
+          omegaProve ltE : Y (Option Expr)) | continue
         let hk ← withLocalDeclD `j (mkConst ``Nat) fun j => do
           let at_ ← mkAppM ``HAdd.hAdd #[mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 64) j, kE]
           let c1 ← mkEq (mkApp3 (mkConst ``codeHas) (← read).imgE at_ bytesE) (mkConst ``true)

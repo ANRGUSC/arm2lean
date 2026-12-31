@@ -1,10 +1,10 @@
 import CC2Lean
 open CC2Lean
 namespace tier_of
-/-- The tier of a 16-bit code: the high byte picks a slope (0 to 19, every 32 high bytes again), the low byte runs along it.
-High bytes without a slope, and everything that is not a 16-bit code, have tier 7. -/
+/-- The tier of a 16-bit code. The code divided by 64 picks a slope (0 to 99, every 128 stretches of 64 codes again), the low six
+bits run along it. Stretches without a slope, and everything that is not a 16-bit code, have tier 7. -/
 def tier (code : Nat) : Nat :=
-  if code < 65536 then (if code / 256 % 32 < 20 then code % 256 * (code / 256 % 32) / 64 else 7) else 7
+  if code < 65536 then (if code / 64 % 128 < 100 then code % 64 * (code / 64 % 128) / 32 else 7) else 7
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [] => true
   | _, _ => false

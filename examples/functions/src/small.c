@@ -21,23 +21,16 @@ uint32_t try_lock(uint8_t *p) {
     __atomic_store_n(&p[1], p[1] + 1, __ATOMIC_RELEASE);
     return 1;
 }
-/* a two-stage table: the first table gives the block of a character, the second its class in the block
-   (0 other, 1 digit, 2 letter, 3 white space) */
-static const uint8_t class_block[16] = {0, 8, 0, 0, 16, 0, 24, 32, 40, 48, 48, 56, 40, 48, 48, 56};
-static const uint8_t class_entry[64] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0};
-uint32_t char_class(uint32_t c) { return c < 128 ? class_entry[class_block[c >> 3] + (c & 7)] : 0; }
 /* buffers of any length: no bound on the number of iterations */
 void number_bytes(uint8_t *p, uint64_t len) { for (uint64_t i = 0; i < len; i++) p[i] = (uint8_t)i; }
 void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len--) *to++ = (uint8_t)~*from++; }
 void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }
 
 /* tables with more entries than a proof can go through one by one (tables.h is written by tables.py):
-   a long table at a 14-bit index, and a table in two stages at a 16-bit code */
+   a long table at a 14-bit index, and a table in two stages at a 16-bit code (piece numbers; a piece has 64 entries and takes 80) */
 #include "tables.h"
 uint32_t shade_of(uint32_t level) { return level < 16384 ? shade_tab[level] : 255; }
-uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 8] + (code & 255)] : 7; }
+uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 6] * 80 + (code & 63)] : 7; }
 /* a signed argument: no grade below zero, a table up to 4095 points, 9 beyond */
 uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }
 /* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
