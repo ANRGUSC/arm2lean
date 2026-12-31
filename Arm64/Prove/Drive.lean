@@ -1698,6 +1698,8 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
     let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
     let hp' ← mkExpectedTypeHint hp (← mkAppM ``LT.lt #[iN, ← mkAppM ``HMul.hMul #[mkRawNatLit cnt, bytesE]])
     let proof := mkAppN (mkConst ``packed_le) #[imgE, kE, mkRawNatLit n, TE, hP, szE, i, mkRawNatLit cnt, mkNatLit B, boolRfl, hp', hs, hAll]
+    -- with A64SYNC the fact is a theorem of its own, to time its check
+    let proof ← if (← IO.getEnv "A64SYNC").isSome then auxThm "bound fact" fact proof else pure proof
     out := out.push (fact, ← mkExpectedTypeHint proof fact)
   return out
 
