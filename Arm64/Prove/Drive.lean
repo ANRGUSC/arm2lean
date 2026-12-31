@@ -1,3 +1,5 @@
+import Arm64.Prove.Records
+import Arm64.Prove.Recursion
 import Arm64.Prove.Exec
 import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
@@ -193,7 +195,7 @@ def natFacts : Y (List (Expr × Array FVarId)) := do
     if let some e := (← getThe ES).nat[d.fvarId]? then out := e :: out; continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
-    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
+    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Below || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
     let (r, _) ← simp ty c procs
     let e ← match r.proof? with
       | some p => mkEqMP p d.toExpr
@@ -1502,7 +1504,13 @@ def nAdd (a : Expr) (n : Nat) : Expr :=
 partial def hasFill (m : Expr) : Bool :=
   match m.getAppFnArgs with
   | (``Mm.wr, #[_, _, _, m']) => hasFill m'
-  | (``Mm.base, #[f]) => f.isAppOfArity ``fill 4
+  | (``Mm.base, #[f]) => f.isAppOfArity ``fill 4 || f.isAppOfArity ``recs 5
+  | _ => false
+/-- Whether a loop has filled records in these contents. -/
+partial def hasRecs (m : Expr) : Bool :=
+  match m.getAppFnArgs with
+  | (``Mm.wr, #[_, _, _, m']) => hasRecs m'
+  | (``Mm.base, #[f]) => f.isAppOfArity ``recs 5
   | _ => false
 
 def wSub := bSub 64
@@ -1563,16 +1571,46 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
         let_expr Eq _ _ rhs := ← inferType pr | throwError "load"
         return (rhs, pr)
     if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
+    unless (← foldedDefs.get).isEmpty do if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
     if isStartData f then startRead.set true
     if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0
+    if let (``recs, #[o, s, n, F, f0]) := f.getAppFnArgs then return ← recorded o s n F f0
     if let some b := natLit? off then
       if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
     let v := mkApp3 (mkConst ``rdf) f sz off
     return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
   | _ => throwError "memory {m}"
 where
+  /-- From `recs o s n F f0`: outside the records, or a field of one of them. -/
+  recorded (o sE n F f0 : Expr) : Y (Expr × Expr) := do
+    let some k := byteAt.szOf sz | throwError "size"
+    let some s := natLit? sE | throwError "stride"
+    unless f0.isAppOfArity ``Mm.get 1 do throwError "contents {f0}"
+    let m' := f0.appArg!
+    let lhs := mkApp3 (mkConst ``Mm.load) sz off m
+    let p := mkOr (leE (natAdd o (natMul s n)) off) (leE (nAdd off k) o)
+    let skip (h : Expr) : Y (Expr × Expr) := do
+      let (x, hx) ← symLoad m' sz off
+      return (x, mkAppN (mkConst ``recs_skip) #[o, sE, n, off, F, m', sz, x, h, hx])
+    if let some h ← omegaProve p then return ← skip h
+    if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
+    if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
+    let some (_, flds) := F.listLit? | throwError "fields"
+    for (t, j) in flds.zipIdx do
+      let #[d, sz', v] := t.getAppArgs | throwError "field"
+      unless sz' == sz do continue
+      let some i := valueIndex (natAdd o d) off s | continue
+      let some hn ← omegaProve (leE (nAdd (wordNat i) 1) n) | continue
+      let some ho ← omegaProve (natEq off (natAdd (natAdd o (natMul s (wordNat i))) d)) | continue
+      let hk := mkExpectedPropHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (← mkAppM ``getElem? #[F, mkNatLit j]) (← mkAppM ``Option.some #[t]))
+      let hf := mkExpectedPropHint boolRfl (← mkEq (mkApp3 (mkConst ``fieldAt) F (mkNatLit j) t) (mkConst ``true))
+      let hs := mkExpectedPropHint boolRfl (← mkEq (mkApp2 (mkConst ``Nat.ble) (nAdd d k) sE) (mkConst ``true))
+      let val := mkApp2 (mkConst ``Size.trunc) sz (mkApp v i).headBeta
+      let pr := mkAppN (mkConst ``recs_load) #[o, sE, n, off, mkNatLit j, i, F, f0, t, hk, hf, hs, ho, hn]
+      return (val, ← mkExpectedTypeHint pr (← mkEq lhs val))
+    want (.vars (← smallVars off)) m!"load from records at an unknown place {off}"
   /-- From `fill o n g f0`: before or after the filled part, one of its values, or a byte on either side. -/
   filled (o n g f0 : Expr) : Y (Expr × Expr) := do
     let some k := byteAt.szOf sz | throwError "size"

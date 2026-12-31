@@ -1,5 +1,6 @@
 import Arm64.Prove.Elems
-import Arm64.Prove.LoopTac
+import Arm64.Prove.WalkTac
+import Arm64.Prove.RecordTac
 import Arm64.Prove.LoopLater
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
@@ -103,6 +104,11 @@ partial def ownDefs (n : Name) : MetaM (Array Name) := do
       | _ => seen
   return go n #[]
 
+/-- A definition by recursion. -/
+def isRecursive (n : Name) : MetaM Bool := do
+  let some (.defnInfo d) := (← getEnv).find? n | return false
+  return d.value.getUsedConstants.any fun c => c == ``WellFounded.fix || c == ``WellFounded.Nat.fix || (c matches .str _ "brecOn") || (c matches .str _ "rec")
+
 /-- Take conjunctions and equations with a variable apart, until none is left. -/
 partial def splitFacts (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   for d in ← getLCtx do
@@ -148,6 +154,13 @@ elab "a64_facts" : tactic => do
   | some g => replaceMainGoal [g]
   | none => replaceMainGoal []
 
+/-- The general part of an error of the simplifier. The rest may quote the contract. -/
+def reason (msg : String) : String :=
+  if (msg.splitOn "maximum recursion depth").length > 1 then "recursion depth"
+  else if (msg.splitOn "maximum number of steps").length > 1 || (msg.splitOn "maxSteps").length > 1 then "number of steps"
+  else if (msg.splitOn "heartbeats").length > 1 then "heartbeats"
+  else if (msg.splitOn "no progress").length > 1 then "no progress" else "another error"
+
 /-- Unfold the precondition into facts. -/
 elab "a64_pre" : tactic => do
   let g ← getMainGoal
@@ -165,7 +178,28 @@ elab "a64_pre" : tactic => do
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
   let ids := (#[c] ++ defs).map fun n => mkIdent n
-  evalTactic (← `(tactic| (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
+  foldedDefs.set #[]
+  let why ← IO.mkRef (none : Option String)
+  try evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
+  catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  let unopened : TacticM Bool := do
+    if (← getGoals).isEmpty then return false
+    (← getMainGoal).withContext do
+      let some d := (← getLCtx).findFromUserName? `hpre | return false
+      let some (_, a, _) := (← instantiateMVars d.type).eq? | return false
+      return a.getAppFn.constName? == some ``Contract.pre
+  -- a recursive definition may have stopped this, and then nothing is known: once more, with such definitions as they stand
+  if ← unopened then
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    if flat.size < defs.size then
+      let ids := (#[c] ++ flat).map fun n => mkIdent n
+      try
+        evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
+        foldedDefs.set (← defs.filterM fun n => isRecursive n)
+        logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
+      catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
+  if ← unopened then logWarning m!"the precondition was not opened: {(← why.get).getD "nothing to simplify"}"
   -- a pattern on the bytes of a region
   for _ in [0:4] do
     if (← getGoals).isEmpty then break
@@ -199,6 +233,19 @@ elab "a64_pre" : tactic => do
         let hS ← g.withContext <| Lean.Elab.Term.exprToSyntax (mkFVar x)
         evalTactic (← `(tactic| try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $(⟨hS⟩):term))
       if !(← getGoals).isEmpty then evalTactic (← `(tactic| a64_facts))
+  -- one fact for each use of a recursive definition
+  unless (← foldedDefs.get).isEmpty || (← getGoals).isEmpty do
+    let gs ← factsOfRec (← getMainGoal)
+    -- what still holds a definition that is not recursive (a function given to `map`, say) is of no use to arithmetic, and costs time at every step
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    setGoals (← gs.mapM fun g => g.withContext do
+      let mut g := g
+      for d in ← getLCtx do
+        if d.isImplementationDetail || !(← isProp d.type) then continue
+        if ((← instantiateMVars d.type).find? fun e => e.isConst && flat.contains e.constName!).isSome then
+          a64Log fun _ => return "a fact of the precondition is left out"
+          g ← try g.clear d.fvarId catch _ => pure g
+      return g)
 
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
   fun e => h ⟨e ▸ hA, e⟩
@@ -212,7 +259,7 @@ def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
   for d in ← getLCtx do
     if d.isImplementationDetail || !(← isProp d.type) then continue
     let t ← instantiateMVars d.type
-    if t.isAppOf ``Again then continue
+    if t.isAppOf ``Again || t.isAppOf ``Below then continue
     -- an equation of literals, which may settle a condition around it
     let settled := (t.find? fun e => e.isAppOfArity ``Eq 3 && (wordLit? e.appArg!).isSome && (wordLit? e.appFn!.appArg!).isSome).isSome
     unless settled || (t.find? isLit).isSome do continue
@@ -262,6 +309,8 @@ def stringFact (g : MVarId) (P : Expr) (h : Expr) : MetaM MVarId := g.withContex
     return (← (← g.assert `hlen t h').intro1P).2
   return g
 
+theorem not_or_mp {p q : Prop} (h : ¬ (p ∨ q)) : ¬ p ∧ ¬ q := ⟨fun x => h (.inl x), fun x => h (.inr x)⟩
+
 /-- Use a new fact: substitute a variable, or rewrite the state with it. `none` if it settles the goal. -/
 partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := do
   let g ← stringFact g (← g.withContext do instantiateMVars (← h.getType)) (mkFVar h)
@@ -280,6 +329,18 @@ where
     let g1 ← try g1.clear h catch _ => pure g1
     let some g2 ← absorb g1 h1 | return none
     if (← g2.getDecl).lctx.contains h2 then return ← absorb g2 h2 else return some g2
+  if !(← foldedDefs.get).isEmpty then
+    -- of two ways only one may be possible
+    let as (p : Expr) (pf : Expr) : X (Option MVarId) := do
+      let (h', g') ← (← g.assert `h p pf).intro1P
+      absorb (← try g'.clear h catch _ => pure g') h'
+    if P.isAppOfArity ``Or 2 then
+      let p := P.appFn!.appArg!; let q := P.appArg!
+      if let (some n, _) ← (omegaProve (mkNot q)).run #[] then return ← as p (mkApp4 (mkConst ``Or.resolve_right) p q (mkFVar h) n)
+      if let (some n, _) ← (omegaProve (mkNot p)).run #[] then return ← as q (mkApp4 (mkConst ``Or.resolve_left) p q (mkFVar h) n)
+    if let some q := P.not? then
+      if q.isAppOfArity ``Or 2 then
+        return ← as (mkAnd (mkNot (q.appFn!.appArg!)) (mkNot q.appArg!)) (mkApp3 (mkConst ``not_or_mp) (q.appFn!.appArg!) q.appArg! (mkFVar h))
   if let some q := P.not? then
     -- `¬ (A ∧ x = v)` where `A` holds for `v`
     if q.isAppOfArity ``And 2 then
@@ -368,7 +429,7 @@ def refuteFacts (full : Bool := true) : Y (Option Expr) := do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
+    if t.isAppOf ``Env.Ok || t.isAppOf ``Below || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
     if t.isConstOf ``False then return some d.toExpr
     facts := facts.insert t d.toExpr
     hyps := hyps.push d.toExpr
@@ -523,7 +584,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
-  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
+  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead, walkHead := st.walkHead }
   g.assign h
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
@@ -558,6 +619,32 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
     | none => for c in h.getUsedConstants do adopt envs c
     g.assign h
 
+/-- The call of `simp` that evaluates a contract, with the definitions `ids`. -/
+def postSimp (ids : Array Ident) : CoreM (TSyntax `tactic) := `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le])
+
+/-- What the postcondition asks about the list of the fact `r`. -/
+def questionsOf (w : WPv) (r : RecFact) : MetaM (Array Expr) := do
+  let #[_, _, cE, vs, bss, _] := w.Q.getAppArgs | return #[]
+  let some c := cE.constName? | return #[]
+  let v ← getConstInfoDefn c
+  let some post := v.value.getAppArgs[1]!.constName? | return #[]
+  let flat ← (← ownDefs post).filterM fun n => return !(← isRecursive n)
+  withLocalDeclD `ret wordTy fun ret => do
+    withLocalDeclD `outs (← inferType bss) fun outs => do
+      let p ← mkEq (← mkAppM ``Contract.post #[cE, ← mkAppM ``In.mk #[vs, bss], ← mkAppM ``Out.mk #[ret, outs]]) (mkConst ``true)
+      let m ← mkFreshExprSyntheticOpaqueMVar p
+      let mut g := m.mvarId!
+      let mut ids := (#[c] ++ flat).map fun n => mkIdent n
+      for (r, k) in (← recFacts).zipIdx do
+        let n := Name.mkSimple s!"hrec{k}"
+        g := (← (← g.assert n (← r.h.getType) (mkFVar r.h)).intro n).2
+        ids := ids.push (mkIdent n)
+      let gs ← try runScript g (← postSimp ids) catch ex => a64Log (fun _ => return s!"questions: {← ex.toMessageData.toString}"); pure []
+      let some last := gs.head? | return #[]
+      last.withContext do
+        a64Log fun _ => return s!"questions in {← ppExpr (← last.getType)}"
+        return (questions (← instantiateMVars (← last.getType)) r.list).filter fun q => !(q.containsFVar ret.fvarId!) && !(q.containsFVar outs.fvarId!)
+
 mutual
 /-- Run all paths, and `finish` each goal at the return address. After a split, each path is a theorem of its own. -/
 partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
@@ -567,6 +654,16 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   match wp? ty with
   | none => finish g
   | some w =>
+    -- loops that follow the links of a recursive fact
+    if !(← foldedDefs.get).isEmpty then
+      if let some a := wordLit? w.pc then
+        unless (← get).walkHead do
+          let ih? ← g.withContext do
+            return (← getLCtx).decls.toList.reduceOption.reverse.find? fun d => d.type.isAppOfArity ``Below 2 && natLit? (d.type.getArg! 0) == some a
+          if let some ih := ih? then
+            let some m := (← get).misfit | throwError "walk"
+            return ← closeWalk g w ih m
+          if (← lastBranch? a).isSome then if ← walkAt finish g w a then return
     -- loops with an unknown number of iterations
     if (← get).summ then
       let a? := wordLit? w.pc
@@ -582,6 +679,10 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
                         return
         modify fun s => { s with unroll := s.unroll.filter fun (h, e) => isIn h e }
         if let some a := a? then
+          if !(← foldedDefs.get).isEmpty then
+            if let some g ← startRecs g w a then
+              modify fun s => { s with atHead := true }
+              return ← runAll finish g
           match ← startLoop g w a with
           | .summary g =>
             modify fun s => { s with atHead := true }
@@ -607,6 +708,8 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     let new ← match res with
       | .ok none => finish g; return
       | .ok (some new) =>
+        -- a split before this step leaves the goal at the head
+        modify fun s => { s with walkHead := false }
         let fresh := (← get).fresh
         let mut new' := #[]
         for g in new do
@@ -639,8 +742,36 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
         loopStat.modify fun s => { s with opens := max s.opens n }
     allPaths finish new
 
+/-- A loop that follows links, at its head. The guess what belongs to the claim gets smaller with each round. -/
+partial def walkAt (finish : MVarId → X Unit) (g : MVarId) (w : WPv) (a : Nat) : X Bool := do
+  let mut bad : Misfit := (#[], #[])
+  for _ in [0:6] do
+    let saved ← Meta.saveState; let st ← get
+    let m ← IO.mkRef ((#[], #[]) : Misfit)
+    let some new ← startWalk g w a (fun r => questionsOf w r) bad | return false
+    modify fun s => { s with misfit := some m }
+    try
+      for g in new do
+        if let some h := (← g.withContext (refuteFacts.run #[])).1 then
+          g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+          continue
+        let some g ← evalFacts g | continue
+        modify fun s => { s with walkHead := true }
+        isolated g (runAll finish)
+      modify fun s => { s with misfit := st.misfit, walkHead := false }
+      loopStat.modify fun s => { s with used := a :: s.used }
+      return true
+    catch ex =>
+      let more ← m.get
+      a64Log fun _ => return s!"walk {a}: {more.1} {more.2} {← ex.toMessageData.toString}"
+      if more.1.isEmpty && more.2.isEmpty then throw ex
+      saved.restore; set st
+      bad := (bad.1 ++ more.1.filter (!bad.1.contains ·), bad.2 ++ more.2)
+  throwError "walk: no claim that an iteration keeps"
+
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
   if let #[g] := new then runAll finish g
+  else if (← get).misfit.isSome then for g in new do isolated g (runAll finish)
   else
     -- the processor has a second core
     let joins ← new.pop.mapM fun g => forked g (runAll finish)
@@ -806,7 +937,7 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
     if d.isImplementationDetail then continue
     let t ← instantiateMVars d.type
     unless ← isProp t do continue
-    if t.isAppOf ``Env.Ok || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
+    if t.isAppOf ``Env.Ok || t.isAppOf ``Below || t.isAppOf ``Again || t.isForall && !t.isArrow then continue
     hyps := hyps.push d.toExpr
   let narrow := boundOf small
   if ty.isConstOf ``False then
@@ -929,6 +1060,74 @@ def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
     g ← try g.clear d.fvarId catch _ => pure g
   return (g, out)
 
+/-- A use of a recursive definition at a record number that is a literal, or is one by a fact: with the literal. -/
+def atLiteral? (r : RecFact) : MetaM (Option Expr) := do
+  let fuel := (← fuelPos? r.fn).getD r.args.size
+  if r.args.zipIdx.any fun (a, i) => i != fuel && (natLit? a).isSome then return some (mkFVar r.h)
+  for a in r.args do
+    unless a.isAppOfArity ``BitVec.toNat 2 do continue
+    let k := a.appArg!
+    if (wordLit? k).isSome then return some (mkFVar r.h)
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let some (_, x, v) := (← instantiateMVars d.type).eq? | continue
+      unless (wordLit? v).isSome && x.getAppFn == k.getAppFn do continue
+      -- numerals may be written in two ways
+      unless x == k || (← withReducibleAndInstances (isDefEq x k)) do continue
+      let ty ← instantiateMVars (← r.h.getType)
+      let f ← withLocalDeclD `x (← inferType k) fun y => mkLambdaFVars #[y] (ty.replace fun t => if t == k then some y else none)
+      return some (← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f d.toExpr) (mkFVar r.h)) (f.beta #[v]))
+  return none
+
+/-- At the return address: what is known about recursive definitions, as facts with names of their own for `simp`. Where the list
+of a record that doesn't exist still counts, its definition is unfolded, which can take cases on the fuel. -/
+partial def recAnswers (g : MVarId) (fuel : Nat := 24) : X (List (MVarId × Array Name)) := do
+  let (known, _) ← g.withContext (answered.run #[])
+  let next? ← g.withContext do
+    for r in ← recFacts do
+      if fuel == 0 then break
+      unless r.list.isFVar do continue
+      let lit := (((← fuelPos? r.fn).bind (r.args[·]?)).bind natLit?).isSome
+      unless lit || known.any (fun (a, _, _) => a.containsFVar r.list.fvarId!) do continue
+      let some h ← atLiteral? r | continue
+      -- the fuel, if it is a variable
+      let mut v? : Option FVarId := none
+      if !lit then
+        for a in r.args do if a.isFVar then if (← inferType a).isConstOf ``Nat then v? := some a.fvarId!
+      return some (r, h, v?)
+    return none
+  if let some (r, h, v?) := next? then
+    let (_, g) ← (← g.assert `hrec (← g.withContext do instantiateMVars (← inferType h)) h).intro1P
+    let g ← try g.clear r.h catch _ => pure g
+    let gs ← match v? with
+      | none => pure [g]
+      | some v => do
+        let ss ← g.cases v
+        pure (ss.toList.map (·.mvarId))
+    let mut out := []
+    for g in gs do
+      let r? ← g.withContext do
+        let some d := (← getLCtx).findFromUserName? `hrec | return none
+        return (← recFacts).find? (·.h == d.fvarId)
+      let some r := r? | out := out ++ [(g, #[])]; continue
+      for g in ← openRec g r do
+        if let some h := (← g.withContext (refuteFacts.run #[])).1 then
+          g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+          continue
+        out := out ++ (← recAnswers g (fuel - 1))
+    return out
+  let mut g := g
+  let mut names := #[]
+  for (r, k) in (← g.withContext recFacts).zipIdx do
+    let n := Name.mkSimple s!"hrec{k}"
+    g := (← (← g.assert n (← g.withContext (r.h.getType)) (mkFVar r.h)).intro n).2
+    names := names.push n
+  for ((a, b, h), k) in known.zipIdx do
+    let n := Name.mkSimple s!"hanswer{k}"
+    g := (← (← g.assert n (← g.withContext (mkEq b a)) (← g.withContext (mkEqSymm h))).intro n).2
+    names := names.push n
+  return [(g, names)]
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -999,7 +1198,15 @@ elab "a64_post" : tactic => do
     left := left ++ (← getUnsolvedGoals)
   setGoals left
   let mut rest := []
-  for g in ← getGoals do
+  -- recursive definitions that stay as they are: what is known about them comes as facts
+  let folded := !(← foldedDefs.get).isEmpty
+  let todo ← if !folded then pure ((← getGoals).map (·, ids)) else do
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    (← getGoals).flatMapM fun g => do
+      let cx ← g.withContext do unsafe mkCx (← inferType (← findOk w.E)).getAppArgs[1]!
+      let gs ← ((recAnswers g).run cx).run' {}
+      return gs.map fun (g, names) => (g, (#[cE.constName!] ++ flat ++ names).map fun n => mkIdent n)
+  for (g, ids) in todo do
     a64Log fun _ => return s!"post goal {← ppGoal g}"
     setGoals [g]
     -- about few input bits: evaluated as it stands, what the contract computes is not unfolded into one term
@@ -1008,15 +1215,15 @@ elab "a64_post" : tactic => do
     let small ← g.withContext smallBounds
     let ws ← g.withContext <| vs.mapM fun v => do return min ((tyWidth? (← whnfR (← v.getType))).getD 1000) (small.getD (mkFVar v) 1000)
     let n := ws.foldl (· + ·) 0
-    if n > 0 && n ≤ 24 then if ← byTruth g then continue
+    if !folded && n > 0 && n ≤ 24 then if ← byTruth g then continue
     -- an input beyond every literal that the contract compares it with: the contract is evaluated as it stands, with bounds
-    if ← (g.withContext do
+    if !folded then if ← (g.withContext do
         let hyps := (← getLCtx).foldl (init := #[]) fun (a : Array Expr) d => if d.isImplementationDetail then a else a.push d.toExpr
         let hyps ← hyps.filterM fun h => do isProp (← inferType h)
         match ← boundsDecide (← instantiateMVars (← g.getType)) hyps with
         | some (true, h) => g.assign h; return true
         | _ => return false : MetaM Bool) then continue
-    let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
+    let simpPost : TacticM Unit := do evalTactic (← postSimp ids)
     let simpAt (h : Option Term) : TacticM Unit := do
       let some h := h | return
       evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $h:term))
@@ -1993,6 +2200,8 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       ((runAll finish g).run cx).run s
     -- the run as it was before the rule for later loops (`LoopLater.lean`)
     let unrollAll := restart "without loop summaries and without the rule for later loops"
+    -- a loop that follows links needs what the loops before it have stored for any number of iterations
+    let mode := if (← foldedDefs.get).isEmpty then mode else .summaries
     if mode == .summaries then withSummaries.set true
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
      try ((runAll finish g).run cx).run {} catch ex => do

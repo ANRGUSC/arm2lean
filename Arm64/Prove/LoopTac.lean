@@ -1,5 +1,6 @@
 import Arm64.Prove.Drive
 import Arm64.Prove.Loop
+import Arm64.Prove.Records
 /-!
 Loop summaries for the executor (lemmas in `Loop.lean`).
 
@@ -567,8 +568,40 @@ def summaryDue (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
     return false
   return true
 
+/-- The stores of iteration `i` on top of the records before it: one more record, with the proof. -/
+partial def growRecs? (c i : Expr) : Y (Option (Expr × Expr)) := do
+  let rec split (c : Expr) : Array (Expr × Expr × Expr) × Expr := match c.getAppFnArgs with
+    | (``Mm.wr, #[o, s, v, c']) => let (a, b) := split c'; (#[(o, s, v)] ++ a, b)
+    | _ => (#[], c)
+  let (new, c0) := split c
+  let (``Mm.base, #[f]) := c0.getAppFnArgs | return none
+  let (``recs, #[off, sE, n, F, f0]) := f.getAppFnArgs | return none
+  let some flds := F.listLit? | return none
+  unless n == wordNat i && flds.2.length == new.size do return none
+  let some s := natLit? sE | return none
+  let some hi ← omegaProve (noWrap i) | return none
+  let at_ := natAdd off (natMul s (wordNat i))
+  let mut eq ← mkEqRefl c0
+  for ((o, sz, x), t) in (new.zip flds.2.toArray).reverse do
+    let #[d, _, v] := t.getAppArgs | return none
+    let some ho ← omegaProve (natEq o (natAdd at_ d)) | return none
+    let hv ← wordEq x (mkApp v i).headBeta
+    eq ← mkCongr (← mkCongr (← mkCongrFun (← mkCongrArg (mkConst ``Mm.wr) ho) sz) hv) eq
+  let new := mkApp (mkConst ``Mm.base) (mkAppN (mkConst ``recs) #[off, sE, wordNat (wAdd i (wordLit 1)), F, f0])
+  let all := mkApp2 (mkConst ``List.all [0]) (mkConst ``Fld) F |> fun e => mkApp e (.lam `t (mkConst ``Fld)
+    (mkApp2 (mkConst ``Nat.ble) (natAdd (mkApp (mkConst ``Fld.d) (.bvar 0)) (mkApp (mkConst ``Size.bytes) (mkApp (mkConst ``Fld.sz) (.bvar 0)))) sE) .default)
+  let hF := mkExpectedPropHint boolRfl (← mkEq all (mkConst ``true))
+  let hs := mkExpectedPropHint boolRfl (← mkEq (mkApp2 (mkConst ``Nat.ble) (mkNatLit 1) sE) (mkConst ``true))
+  let pf ← withLocalDeclD `j (mkConst ``Nat) fun j => do
+    let h1 ← mkCongrFun (← mkCongrArg (mkConst ``Mm.get) eq) j
+    let h2 := mkAppN (mkConst ``recs_next) #[off, sE, i, F, f0, hF, hs, hi, j]
+    let some (_, l, _) := (← inferType h1).eq? | throwError "records"
+    mkLambdaFVars #[j] (← mkExpectedTypeHint (← mkEqTrans h1 (mkExpectedPropHint h2 (← mkEq ((← inferType h1).appArg!) (mkApp2 (mkConst ``Mm.get) new j)))) (← mkEq l (mkApp2 (mkConst ``Mm.get) new j)))
+  return some (new, pf)
+
 /-- One store on top of the filled part `fill off (s * i) (gen s v) f0`: the filled part of the next iteration, with the proof. -/
 def grow? (c i : Expr) : Y (Option (Expr × Expr)) := do
+  if hasRecs c then return ← growRecs? c i
   let (``Mm.wr, #[o, sz, x, c']) := c.getAppFnArgs | return none
   let (``Mm.base, #[f]) := c'.getAppFnArgs | return none
   let (``fill, #[off, n, g, f0]) := f.getAppFnArgs | return none
@@ -618,8 +651,11 @@ def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext 
     let mut same := []
     for (c, c') in (listElems w.C).zip (listElems w'.C) do
       if c == c' then same := sameRefl c :: same else
-        let some (new, h) ← grow? c i | throwError "the contents after an iteration: {c}"
-        unless new == c' do throwError "the contents after an iteration: {new}, not {c'}"
+        let some (new, h) ← grow? c i | do
+          -- numerals may be written in two ways
+          if ← withReducibleAndInstances (isDefEq c c') then same := sameRefl c :: same; continue
+          throwError "the contents after an iteration: {c}"
+        unless new == c' || (hasRecs c && (← withReducibleAndInstances (isDefEq new c'))) do throwError "the contents after an iteration: {new}, not {c'}"
         same := h :: same
     g.assign (← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf)
   discard <| act.run #[]
