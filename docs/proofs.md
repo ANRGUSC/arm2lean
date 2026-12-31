@@ -217,7 +217,8 @@ inputs written by hand; like the contracts it is not in this repository.
   inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
 - A contract that lists ranges with `List.any`, or runs in a spelling that 12. doesn't read (a recursive function over the list, an index from `countP`), costs one truth
   table per comparison (262 KB each at 21 input bits); several thousand don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
-- Sorted runs need the input word itself as the argument of the fold, not a part of it, and all starts within the input's range after the facts. Two shapes are not covered:
+- Sorted runs need the input word itself as the argument of the fold, not a part of it, and all starts within the input's range after the facts; other folds are read
+  as one comparison per run, as before (`tests/fixtures/runs/seat_zone`). Two shapes are not covered:
   a table with one entry for several inputs (`t[x >> 3]`) against runs over `x`, since the table's index must run with the low bits of the input (11.); and a result made
   from the table's value *and* from other bits of the input, since the step to one number needs a value that equals a number of the contract and a result that has nothing else
   from the input. `tests/fixtures/runs/valve_frame` has both and is a test that expects `inconclusive`.
