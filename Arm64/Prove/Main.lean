@@ -509,7 +509,9 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let nat := (← get).nat
   let st ← get
   let slow := (← IO.getEnv "A64KT").isSome
+  modify fun s => { s with root := some g }
   act g
+  modify fun s => { s with root := st.root }
   if slow then a64Log fun _ => return s!"{← IO.monoMsNow} path? {g.name}"
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
@@ -587,6 +589,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   match wp? ty with
   | none => finish g
   | some w =>
+    if (← IO.getEnv "A64K").isSome then if let some r := (← get).root then
+      if ← g.withContext do return (← getLCtx).any fun d => !d.isImplementationDetail && d.type.isAppOfArity ``Or 2 then
+        r.withContext <| checkK s!"path up to {(wordLit? w.pc).getD 0} step {(← get).steps}" (← instantiateMVars (mkMVar r))
     -- loops with an unknown number of iterations
     if (← get).summ then
       let a? := wordLit? w.pc
