@@ -1101,6 +1101,7 @@ def smallBounds : MetaM (Std.HashMap Expr Nat) := do
     let bound? : Option (Expr × Nat) := match t.getAppFnArgs with
       | (``LT.lt, #[_, _, a, b]) => (num b).map (a, · - 1)
       | (``LE.le, #[_, _, a, b]) => (num b).map (a, ·)
+      | (``Eq, #[_, a, b]) => if a.isAppOfArity ``HShiftRight.hShiftRight 6 then (num b).map (a, ·) else none
       | _ => none
     if let some (a, n) := bound? then
       let x := if a.isAppOfArity ``BitVec.toNat 2 then a.appArg! else a
@@ -1108,7 +1109,7 @@ def smallBounds : MetaM (Std.HashMap Expr Nat) := do
       let (x, n) := match x.getAppFnArgs with
         | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) =>
           match (if cTy.isConstOf ``Nat then c.nat? <|> c.rawNatLit? else none) with
-          | some cn => if a.isAppOfArity ``BitVec.toNat 2 && cn < 64 then (y, (n + 1) * 2 ^ cn - 1) else (x, n)
+          | some cn => if cn < 64 then (y, (n + 1) * 2 ^ cn - 1) else (x, n)
           | none => (x, n)
         | _ => (x, n)
       let k := if n == 0 then 1 else n.log2 + 1
@@ -1121,23 +1122,22 @@ def boundOf (small : Std.HashMap Expr Nat) (e : Expr) : MetaM (Option (Nat × Ex
   let lt ← mkAppM ``LT.lt #[e, ← mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit k]]
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
-    unless d.type.isAppOf ``LT.lt || d.type.isAppOf ``LE.le do continue
     unless (d.type.find? (· == e.appArg!)).isSome do continue
     -- a fact about the word shifted right, as a fact about the number
-    let shifted : Bool := match d.type.getAppArgs with
-      | #[_, _, l, _] => l.isAppOfArity ``BitVec.toNat 2 && (match l.appArg!.getAppFnArgs with
-        | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, _]) => cTy.isConstOf ``Nat && y == e.appArg!
-        | _ => false)
-      | _ => false
-    if shifted then
+    if (d.type.find? fun s => s.isAppOfArity ``HShiftRight.hShiftRight 6).isSome then
       let r ← (try
-        let f ← mkAppM (if d.type.isAppOf ``LE.le then ``shr_le else ``shr_lt) #[d.toExpr]
-        match ← omegaFacts #[f] (← mkAppM ``LT.lt #[e, mkNatLit (2 ^ k)]) with
-        | some h => pure (some (k, ← mkExpectedTypeHint h lt))
+        match ← wordFact d.toExpr with
+        | some (y, _, _, f) =>
+          if y == e.appArg! then
+            match ← omegaFacts #[f] (← mkAppM ``LT.lt #[e, mkNatLit (2 ^ k)]) with
+            | some h => pure (some (k, ← mkExpectedTypeHint h lt))
+            | none => pure none
+          else pure none
         | none => pure none
       catch _ => pure none : MetaM (Option (Nat × Expr)))
       if r.isSome then return r
       continue
+    unless d.type.isAppOf ``LT.lt || d.type.isAppOf ``LE.le do continue
     let n ← mkFreshExprMVar (← mkArrow d.type (← mkAppM ``LT.lt #[e, mkNatLit (2 ^ k)]))
     let ok ← (try
       let known := (← getLCtx).getFVarIds

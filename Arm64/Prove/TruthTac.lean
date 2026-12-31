@@ -610,6 +610,43 @@ def planesOf (vs : Array Nat) : List Nat := Id.run do
     out := p :: out
   return out
 
+/-- A fact about a word as a fact about its number, for linear arithmetic: `(x >>> c).toNat ≤ n`, `n ≤ (x >>> c).toNat`
+(also with `<`) and `x >>> c = v` become facts about `x.toNat / 2 ^ c`; `x.toNat ≤ n` and `n ≤ x.toNat` stay. Gives the word `x`,
+the upper and the lower bound of `x.toNat` that the fact implies, and the proof of the fact in the new form. -/
+def wordFact (h : Expr) : MetaM (Option (Expr × Option Nat × Option Nat × Expr)) := do
+  let ty ← instantiateMVars (← inferType h)
+  let lit (e : Expr) : Option Nat := e.nat? <|> e.rawNatLit?
+  let word (e : Expr) : Option (Expr × Option Nat) :=
+    if e.isAppOfArity ``BitVec.toNat 2 then
+      match e.appArg!.getAppFnArgs with
+      | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) => if cTy.isConstOf ``Nat then (lit c).map fun cn => (y, some cn) else none
+      | _ => some (e.appArg!, none)
+    else none
+  match ty.getAppFnArgs with
+  | (``Eq, #[α, l, r]) =>
+    let (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) := l.getAppFnArgs | return none
+    unless cTy.isConstOf ``Nat && (← isBV? α).isSome && !r.hasFVar do return none
+    let some cn := lit c | return none
+    let some n ← closedNat? (← mkAppM ``BitVec.toNat #[r]) | return none
+    let stmt ← mkEq (← mkAppM ``HDiv.hDiv #[← mkAppM ``BitVec.toNat #[y], ← mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit cn]]) (mkNatLit n)
+    return some (y, some ((n + 1) * 2 ^ cn - 1), some (n * 2 ^ cn), mkExpectedPropHint (← mkAppM ``shr_eq #[h]) stmt)
+  | (``LE.le, #[_, _, l, r]) | (``LT.lt, #[_, _, l, r]) =>
+    let isLe := ty.isAppOf ``LE.le
+    match word l, lit r, lit l, word r with
+    | some (y, c?), some n, _, _ =>
+      if !isLe && n == 0 then return none
+      let hi := if isLe then n else n - 1
+      match c? with
+      | some cn => return some (y, some ((hi + 1) * 2 ^ cn - 1), none, ← mkAppM (if isLe then ``shr_le else ``shr_lt) #[h])
+      | none => return some (y, some hi, none, h)
+    | _, _, some n, some (y, c?) =>
+      let lo := if isLe then n else n + 1
+      match c? with
+      | some cn => return some (y, none, some (lo * 2 ^ cn), ← mkAppM (if isLe then ``shr_ge else ``shr_gt) #[h])
+      | none => return some (y, none, some lo, h)
+    | _, _, _, _ => return none
+  | _ => return none
+
 /-- Truth tables for values that are read from a table of the image at an index of many bits (`TV.blk`).
 There is one input `t` of `N` bits, `a` is the assignment with `hN : a < 2 ^ N` and `hat : a / 2 ^ 0 % 2 ^ N = t`.
 For a table node whose index is `q0 + S * (base (t / 2 ^ o) + t % 2 ^ o)`, where `base` may read a first table at an
@@ -633,24 +670,10 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
   let mut U := 2 ^ N - 1
   let mut facts : Array Expr := #[mkExpectedPropHint at_.h (← mkAppM ``LT.lt #[t, mkNatLit (2 ^ N)])]
   for h in hyps do
-    let ty ← instantiateMVars (← inferType h)
-    let some (isLe, lhs, rhs) := (match ty.getAppFnArgs with
-      | (``LE.le, #[_, _, l, r]) => some (true, l, r)
-      | (``LT.lt, #[_, _, l, r]) => some (false, l, r)
-      | _ => none : Option (Bool × Expr × Expr)) | continue
-    let some n := rhs.nat? <|> rhs.rawNatLit? | continue
-    unless lhs.isAppOfArity ``BitVec.toNat 2 do continue
-    if !isLe && n == 0 then continue
-    let hi := if isLe then n else n - 1
-    let y := lhs.appArg!
-    if y == x then
-      U := min U hi
-      facts := facts.push h
-    else if let (``HShiftRight.hShiftRight, #[_, cTy, _, _, y', c]) := y.getAppFnArgs then
-      if y' == x && cTy.isConstOf ``Nat then
-        let some cn := c.nat? <|> c.rawNatLit? | continue
-        U := min U ((hi + 1) * 2 ^ cn - 1)
-        facts := facts.push (← mkAppM (if isLe then ``shr_le else ``shr_lt) #[h])
+    let some (y, up?, _, prf) ← wordFact h | continue
+    unless y == x do continue
+    facts := facts.push prf
+    if let some u := up? then U := min U u
   let two (k : Nat) : MetaM Expr := mkAppM ``HPow.hPow #[mkNatLit 2, mkNatLit k]
   let mut cands : Array Nat := #[]
   for n in st.nodes do
@@ -868,6 +891,11 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
     let mut his : Array Nat := #[]
     for at_ in st.atoms do his := his.push (2 ^ at_.w - 1)
     for h in hyps do
+      if let some (_, up?, lo?, prf) ← wordFact h then
+        facts := facts.push prf
+        if let some u := up? then his := his.push u
+        if let some l := lo? then los := los.push l
+        continue
       let ty ← instantiateMVars (← inferType h)
       let body := (ty.not?).getD ty
       let some (lhs, rhs) := (match body.getAppFnArgs with
@@ -885,29 +913,7 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
             any := true
         if any then facts := facts.push h
         continue
-      unless lty.isConstOf ``Nat do continue
-      let isLe := body.isAppOf ``LE.le
-      let shift (s : Expr) : Option (Expr × Nat) :=
-        if s.isAppOfArity ``BitVec.toNat 2 then
-          match s.appArg!.getAppFnArgs with
-          | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) =>
-            if cTy.isConstOf ``Nat then (c.nat? <|> c.rawNatLit?).map (y, ·) else none
-          | _ => none
-        else none
-      if ty.not?.isNone && !body.isAppOf ``Eq then
-        match shift lhs, shift rhs, (rhs.nat? <|> rhs.rawNatLit?), (lhs.nat? <|> lhs.rawNatLit?) with
-        | some (_, c), _, some n, _ =>
-          facts := facts.push (← mkAppM (if isLe then ``shr_le else ``shr_lt) #[h])
-          his := his.push ((n + 1) * 2 ^ c - 1)
-          continue
-        | _, some (_, c), _, some n =>
-          facts := facts.push (← mkAppM (if isLe then ``shr_ge else ``shr_gt) #[h])
-          los := los.push ((if isLe then n else n + 1) * 2 ^ c)
-          continue
-        | _, _, some n, _ => his := his.push n
-        | _, _, _, some n => los := los.push (if isLe then n else n + 1)
-        | _, _, _, _ => pure ()
-      facts := facts.push h
+      if lty.isConstOf ``Nat then facts := facts.push h
     let mut lo : Option (Nat × Expr) := none
     for L in los.qsort (· > ·) do
       if L == 0 then continue

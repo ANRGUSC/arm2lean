@@ -411,6 +411,9 @@ theorem shr_ge {w : Nat} {x : BitVec w} {c n : Nat} (h : n ≤ (x >>> c).toNat) 
 theorem shr_gt {w : Nat} {x : BitVec w} {c n : Nat} (h : n < (x >>> c).toNat) : n < x.toNat / 2 ^ c := by
   rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow] at h; exact h
 
+theorem shr_eq {w : Nat} {x v : BitVec w} {c : Nat} (h : x >>> c = v) : x.toNat / 2 ^ c = v.toNat := by
+  rw [← h, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+
 /-! ### Comparisons with literals that a bound of the term decides -/
 
 theorem le_of_lb {c L t : Nat} (hc : Nat.ble c L = true) (h : L ≤ t) : c ≤ t := Nat.le_trans (Nat.le_of_ble_eq_true hc) h
