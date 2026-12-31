@@ -58,3 +58,13 @@ uint32_t g_long_start(vb *knob, uint8_t stop) { uint32_t c = 0; (void)*(vb *)&no
 static uint32_t seats;
 uint32_t e_add(uint32_t full) { uint32_t c = 0; *(volatile uint32_t *)&seats = 0; do { c += 5; } while (__atomic_add_fetch(&seats, 1, __ATOMIC_RELAXED) != full); return c; }
 uint32_t e_mark(vb *knob, uint8_t stop) { uint32_t c = 0; do { (void)__builtin_arm_ldrex(&seats); c += 5; *knob = *knob - 1; } while (*knob != stop); return c; }
+/* third batch: what is done with the count after the loop is easy for each number and hard for an unknown one */
+#define DUO(N, F) \
+uint32_t N##_few(vb *knob, uint8_t *row, uint32_t n, uint8_t stop) { uint32_t c = 0; do { c++; *knob = *knob - 1; } while (*knob != stop); \
+  for (uint32_t i = 0; i < n; i++) row[i] = 7; return F; } \
+uint32_t N##_long(vb *knob, uint8_t stop) { uint32_t c = 0; do { c++; *knob = *knob - 1; } while (*knob != stop); return F; } \
+uint32_t N##_start(vb *knob, uint8_t stop) { uint32_t c = 0; (void)*(vb *)&noticed; do { c++; *knob = *knob - 1; } while (*knob != stop); return F; }
+DUO(cube, c * c * c)
+DUO(hash, (c * 0x9E3779B1u) >> 27)
+DUO(part, 5040u / c)
+DUO(turn, (c * c + 7) % 11u)
