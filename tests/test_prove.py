@@ -92,6 +92,55 @@ end g
                     last = r.stdout.strip().split('\n')[-1]
                     self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], want, r.stdout + r.stderr)
 
+    def run_tool(self, elf, sig, contract, name):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            (t / 's.json').write_text(sig)
+            (t / 'c.lean').write_text(contract)
+            r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+                                '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
+            last = r.stdout.strip().split('\n')[-1]
+            return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+
+    def test_order_of_the_attempts(self):
+        """Two functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
+        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved, and the run
+        that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. A wrong constant is not
+        proved in either order."""
+        sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [n], [p] => decide (n.toNat = p.length)
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions, o.regions with
+  | [_], [p], [p'] => p' == p.map (fun b => b ^^^ CONST)
+  | _, _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
+end veil
+"""
+        for name, const, want, put_off in (('veil', '0x33', ('conditional',), True), ('veil_reset', '0x55', ('unconditional',), False),
+                                           ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
+            with self.subTest(name=name, const=const):
+                row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')
+                self.assertIn(row['label'], want, out)
+                self.assertEqual(('upgrade_seconds' in row, core.PUT_OFF in out), (put_off, put_off), out)
+
+    def test_loops_in_a_row(self):
+        """`relay_bytes` copies up to 48 bytes into a buffer and from there to its result. Unrolled, each length is a path with a second loop of
+        that length; the rule for later loops starts the summaries instead. A contract with another constant is refused."""
+        sig = (EX / 'contracts/relay_bytes.json').read_text()
+        text = (EX / 'contracts/relay_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, text, 'relay_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 2 summaries')
+        wrong = text.replace('0x0f', '0x1f')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, wrong, 'relay_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertIsNone(core.compile_module(pathlib.Path(t), 'M', 'def x := 1\n', 60)[3])

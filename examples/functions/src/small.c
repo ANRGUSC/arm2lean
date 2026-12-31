@@ -30,6 +30,6 @@ void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint6
 /* two loops in a row over one length of at most 48: the second reads what the first has left on the stack */
 void relay_bytes(uint8_t *to, const uint8_t *from, uint32_t len) {
     volatile uint8_t mid[48];
-    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)(from[i] + 7);
-    for (uint32_t i = 0; i < len; i++) to[i] = (uint8_t)(mid[i] ^ 0x80);
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = (uint8_t)(mid[i] ^ 0x0f);
 }
