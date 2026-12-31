@@ -15,6 +15,7 @@ C = '#include <stdint.h>\ntypedef uint32_t u;\n' + tab('wide', wide, 'uint16_t')
   + tab('bada', bada) + tab('badleaf', badleaf) + tab('lng', long) + tab('badlng', badlong) + tab('short_', wide[:124]) + tab('rw', long, sec='.data.', q='')
 C += '''
 u v_mask(u x,u y){return x<63?wide[(x*x+x)>>5]^y:y;}
+u v_add(u x,u y){return x<63?wide[(x*x+x)>>5]*9u+y:y;}
 u v_chain(u x){return x<55?pay[hop[(x*x)>>6]*3u+1]:0;}
 u v_spin(u x){if(x>=70) return 7; u r=x; for(u i=0,n=turns[(x*(71-x))>>5];i<n;i++){ r=(r*7)+i; __asm__ volatile(""); } return r;}
 u v_past(u x){return x<64?short_[(x*x)>>5]:0;}
@@ -42,6 +43,7 @@ lng = lambda x: x//100 if x < 20000 else 250
 # name: (symbol, params, wanted, contract body, model or None when code and contract differ on purpose)
 K = {
  'v_mask': ('v_mask', 2, 'proved', eq(W), lambda x, y: ((x*x+x)//32*3+1) % 128 ^ y if x < 63 else y),
+ 'v_add': ('v_add', 2, 'proved', eq('if x < 63 then (((x*x+x)/32*3+1)%128*9 + y)%4294967296 else y'), lambda x, y: (((x*x+x)//32*3+1) % 128*9 + y) % M if x < 63 else y),
  'v_chain': ('v_chain', 1, 'proved', eq(CH), chain),
  'v_spin': ('v_spin', 1, 'proved', eq(SP), spin),
  'w_two': ('w_two', 1, 'proved', eq(TWO), two),
