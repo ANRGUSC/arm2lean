@@ -29,7 +29,7 @@ def zones : List (Nat × Nat) := [
   (18625, 3), (18643, 10), (18666, 9), (18737, 3), (18747, 6), (18796, 2), (18956, 3), (19019, 5), (19040, 4), (19066, 1), (19116, 7), (19188, 12),
   (19210, 1), (19292, 12), (19365, 1), (19409, 2), (19510, 3), (19644, 5), (19780, 7), (19817, 10), (19860, 8), (19877, 1), (20407, 11), (20472, 9)]
 /-- Two seats to a row. -/
-def zone (seat : Nat) : Nat := zones.foldl (fun z r => if r.1 ≤ seat / 2 then r.2 else z) 0
+def zone (seat : Nat) : Nat := zones.foldl (fun z r => if seat / 2 < r.1 then z else r.2) 0
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [] => true
   | _, _ => false
