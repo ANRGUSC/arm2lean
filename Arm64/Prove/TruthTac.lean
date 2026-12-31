@@ -858,7 +858,7 @@ A condition built from comparisons of a number with literals, where the facts bo
 literal: for an input beyond all the ranges that a contract lists, no table of inputs is needed. -/
 
 /-- Lower and upper bound of a number with proofs `L ≤ t` and `t ≤ U`, from the facts and what the term is made of. -/
-def boundsOf (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
+def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
   let saved ← saveState
   try
     let (root, st) ← (rNat t).run { limit := 4096 }
@@ -927,7 +927,7 @@ partial def boundsBool (hyps : Array Expr) (cache : IO.Ref (Std.HashMap Expr (Op
   let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let bounds (t : Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
     if let some b := (← cache.get)[t]? then return b
-    let b ← boundsOf t hyps
+    let b ← termBounds t hyps
     cache.modify (·.insert t b)
     return b
   let lit (x : Expr) : Option Nat := x.nat? <|> x.rawNatLit?
