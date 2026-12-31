@@ -16,3 +16,15 @@ rails_bad rails refuse
 uptols_ok upto_ls prove
 uptols_short upto_ls refuse
 uptols_endless upto_ls refuse
+tint_ok tint prove
+tint_last tint refuse
+tint_few tint refuse
+scan_ok before prove
+scan_less before refuse
+scan_weak before refuse
+pad8_ok pad8 prove
+pad8_wrap pad8 refuse
+le8_ok le8 prove
+le8_endless le8 refuse
+le64_ok le64 prove
+le64_short le64 refuse
