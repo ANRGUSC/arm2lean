@@ -1,6 +1,6 @@
 import Arm64.Prove.Elems
 import Arm64.Prove.LoopTac
-import Arm64.Prove.LoopLater
+import Arm64.Prove.LoopCell
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
 /-! The tactic `prove_contract` for goals `MeetsContract image signature contract`. -/
@@ -573,7 +573,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
       if (← get).atHead then modify fun s => { s with atHead := false } else
         if let some (ih, h, e) ← insideLoop? g then
-          if a? == some h then return ← closeLoop g w ih
+          if a? == some h then return ← closeAny g w ih
           unless isIn h e do
             let (g, eq?) ← leaveLoop g w ih
             match eq? with
@@ -582,7 +582,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
                         return
         modify fun s => { s with unroll := s.unroll.filter fun (h, e) => isIn h e }
         if let some a := a? then
-          match ← startLoop g w a with
+          match ← startAny g w a with
           | .summary g =>
             modify fun s => { s with atHead := true }
             return ← runAll finish g
@@ -591,7 +591,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             if let some (e, _) ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
           | .none => pure ()
     else if let (some _, some a) := ((← get).due, wordLit? w.pc) then
-      if ← summaryDue g w a then
+      if ← summaryDueAny g w a then
         dueFired.set true
         throwError "a loop with a summary"
     -- after a loop with a summary that was unrolled, a later one turns again and again (`LoopLater.lean`)
@@ -651,7 +651,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater; askedCell.set {}; cellRun.set false
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -2014,8 +2014,8 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         else next ex
       else
         try summaries ex catch ex => do
-          -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
-          unless ← laterFired.get do throw ex
+          -- Only the rule for later loops or for a counter in memory asked for summaries, and they did not work: unroll as before that rule.
+          unless (← laterFired.get) || (← cellRun.get) do throw ex
           unrollAll ex { noLater := true }
     let ls ← loopStat.get
     -- summaries of a run that failed are not in the proof, and a run that unrolls has none
