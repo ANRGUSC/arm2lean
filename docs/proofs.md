@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 28 example functions
+python3 examples/functions/run.py                    # all 34 example functions
 ```
 
 ## How it works
@@ -157,7 +157,7 @@ python3 examples/functions/run.py                    # all 28 example functions
    starts the run with summaries, the other loops with at most 64 iterations are unrolled there too, and if that run fails, a last run
    unrolls as before, without this shape and without the rule for later loops, in the time that is left.
 
-12. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
+13. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
    function, and on the inputs of one run every bit plane of the table is constant. That is what the kernel checks (`runsOk`: one shift and one mask for each run and
    plane, 128 runs at a time, on a slice of the planes), together with the order of the starts. No comparison gets a truth table. The file knows nothing
    of the machine or of an image. Spellings that are read (`runsTerm?`): `foldl` whose step keeps the value or takes that of the run, by `start ≤ x`, `x < start` and the like, written in place or as
@@ -216,7 +216,7 @@ inputs written by hand; like the contracts it is not in this repository.
 - Tables at an index of more than 12 bits need the block rule: one input word of at most 22 bits after the facts, an index that is linear in the low
   bits and in the entry of at most one first table, strides that divide, tables inside one piece of the image. A table at an index that mixes two
   inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
-- A contract that lists ranges with `List.any`, or runs in a spelling that 12. doesn't read (a recursive function over the list, an index from `countP`), costs one truth
+- A contract that lists ranges with `List.any`, or runs in a spelling that 13. doesn't read (a recursive function over the list, a signed argument hidden in a function of the contract's own, an index from `countP`), costs one truth
   table per comparison (262 KB each at 21 input bits); several thousand don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
 - Sorted runs need the input word itself as the argument of the fold, not a part of it, and all starts within the input's range after the facts; other folds are read
   as one comparison per run, as before (`tests/fixtures/runs/seat_zone`). Two shapes are not covered:
