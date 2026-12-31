@@ -508,7 +508,9 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let saved ← Meta.saveState
   let nat := (← get).nat
   let st ← get
+  let slow := (← IO.getEnv "A64KT").isSome
   act g
+  if slow then a64Log fun _ => return s!"{← IO.monoMsNow} path? {g.name}"
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
   if h.hasMVar || h.hasSorry then throwError "open goals"
@@ -516,9 +518,11 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
   g.withContext <| checkK "a path" h
   let t0 ← IO.monoMsNow
-  let slow := (← IO.getEnv "A64KT").isSome
+  if slow then a64Log fun _ => do
+    let n := (h.foldConsts 0 fun _ n => n + 1)
+    return s!"{← IO.monoMsNow} theorem? {g.name} objects {← h.numObjs} depth {h.approxDepth} constants {n} skip {(← getOptions).getBool `debug.skipKernelTC}"
   let h ← g.withContext <| withOptions (fun o => if slow then o.setBool `Elab.async false else o) <| mkAuxTheorem ty h (zetaDelta := true)
-  if slow then a64Log fun _ => return s!"{t0} theorem {(← IO.monoMsNow) - t0} ms"
+  if slow then a64Log fun _ => return s!"{t0} theorem {(← IO.monoMsNow) - t0} ms {g.name}"
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
   saved.restore
@@ -535,6 +539,7 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
     -- debugging: the kernel's time for each theorem, checked here and now
     if (← IO.getEnv "A64KT").isNone then return ← act
     let t0 ← IO.monoMsNow
+    if let some log ← IO.getEnv "A64LOG" then (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n}"
     withOptions (fun o => o.setBool `Elab.async false) act
     let some log ← IO.getEnv "A64LOG" | return
     let h ← IO.FS.Handle.mk log .append
