@@ -144,6 +144,7 @@ python3 examples/functions/run.py                    # all 28 example functions
    the path; only if none of that helps is the step run again with the bounds from the parts of the index and from the entries of tables
    (`tabLong`). A trial run of a loop does the same without a split: a second plan, unless a word from before the loop in that address is below 72.
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
+   `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 12. `Cells.lean`, `LoopCell.lean`: a second shape for step 10, tried where that one finds no plan: loops that keep their counter in memory and
    wait until it meets a value (`dim_lamp`). Each iteration stores once to the same literal place of a segment, a byte or a 32-bit word, and the stored
    value is linear in the index. The state at the head is the contents before the loop with one such store on top. The bound comes from the
@@ -155,7 +156,6 @@ python3 examples/functions/run.py                    # all 28 example functions
    by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A count of at most 64 iterations is unrolled as before. When this shape
    starts the run with summaries, the other loops with at most 64 iterations are unrolled there too, and if that run fails, a last run
    unrolls as before, without this shape and without the rule for later loops, in the time that is left.
-   `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
 12. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
    function, and on the inputs of one run every bit plane of the table is constant. That is what the kernel checks (`runsOk`: one shift and one mask for each run and
