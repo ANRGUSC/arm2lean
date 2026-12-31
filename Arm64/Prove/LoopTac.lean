@@ -651,8 +651,11 @@ def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext 
     let mut same := []
     for (c, c') in (listElems w.C).zip (listElems w'.C) do
       if c == c' then same := sameRefl c :: same else
-        let some (new, h) ← grow? c i | throwError "the contents after an iteration: {c}"
-        unless new == c' do throwError "the contents after an iteration: {new}, not {c'}"
+        let some (new, h) ← grow? c i | do
+          -- numerals may be written in two ways
+          if ← withReducibleAndInstances (isDefEq c c') then same := sameRefl c :: same; continue
+          throwError "the contents after an iteration: {c}"
+        unless new == c' || (hasRecs c && (← withReducibleAndInstances (isDefEq new c'))) do throwError "the contents after an iteration: {new}, not {c'}"
         same := h :: same
     g.assign (← convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w'.C).toList same.reverse) pf)
   discard <| act.run #[]
