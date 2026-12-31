@@ -10,7 +10,7 @@ because no condition of the later loop is open.
 `laterDue` does: a path that has unrolled a loop with a summary counts how often it comes to the head of each later loop. Once the
 bounds of the loops before times these turns pass `unrollLimit`, and the later loop has a summary too, the run starts again with
 summaries, as it does for `summaryDue`. If that run fails, `a64_run` goes back to unrolling without this rule, in the time that the
-other two have left. Where the run with summaries is put off (`prove_contract_early` after start data was read), unrolling without this
+other two have left. Where the run with summaries is put off (`prove_contract_early` after start data was read and unrolling failed), unrolling without this
 rule comes at once, before anything is put off, because the later attempt has summaries only.
 -/
 namespace Arm64.Prove
@@ -22,9 +22,11 @@ initialize headCache : IO.Ref (Std.HashMap Nat (Option (Nat × Nat))) ← IO.mkR
 initialize laterFailed : IO.Ref (Std.HashMap Nat Nat) ← IO.mkRef {}
 /-- Whether `laterDue` has asked for the run with summaries. -/
 initialize laterFired : IO.Ref Bool ← IO.mkRef false
+/-- Whether `summaryDue` has stopped the run without summaries: a loop has a summary and no bound on its iterations is small enough to unroll it. -/
+initialize dueFired : IO.Ref Bool ← IO.mkRef false
 
 def resetLater : IO Unit := do
-  headCache.set {}; laterFailed.set {}; laterFired.set false; startRead.set false
+  headCache.set {}; laterFailed.set {}; laterFired.set false; dueFired.set false; startRead.set false
 
 def head? (a : Nat) : X (Option (Nat × Nat)) := do
   if let some r := (← headCache.get)[a]? then return r

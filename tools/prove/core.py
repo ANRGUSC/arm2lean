@@ -268,10 +268,10 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
     is tried first. Only if `MeetsContract`, which fixes them, is what could be proved, the theorem from the start data of the whole
     image is derived from it (`start_text`), with a witness that an input fits beside that data: `start-data`. Where that fails the
     label is `conditional`, and the row says why (`start`). `any_data` is the cause of the failed first attempt.
-    Order: if the first attempt reads start data and unrolling its loops fails, its run with loop summaries is put off: the claim with the
+    Order: if the first attempt reads start data and unrolling its loops fails (not: a loop is too long to unroll), its run with loop summaries is put off: the claim with the
     start data comes next, with its small theorems, then the summaries for the stronger claim with the time that is left
-    (`upgrade_seconds`), unless that is less than the same run took for the weaker claim (`upgrade_needs`). So a stronger claim that needs
-    its summaries has about half of the time for them (docs/proofs.md).
+    (`upgrade_seconds`), unless that is less than the same run took for the weaker claim (`upgrade_needs`). So a stronger claim whose summaries
+    were put off has about half of the time for them (docs/proofs.md).
     Returns the row, the messages and the file of the theorem."""
     row, log, end = {'seconds': 0, 'peak_mb': 0}, [], time.time() + seconds
     f = None

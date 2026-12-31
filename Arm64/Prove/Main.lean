@@ -591,7 +591,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             if let some (e, _) ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
           | .none => pure ()
     else if let (some _, some a) := ((← get).due, wordLit? w.pc) then
-      if ← summaryDue g w a then throwError "a loop with a summary"
+      if ← summaryDue g w a then
+        dueFired.set true
+        throwError "a loop with a summary"
     -- after a loop with a summary that was unrolled, a later one turns again and again (`LoopLater.lean`)
     if let some a := wordLit? w.pc then
       if ← laterDue g w a then throwError "a loop with a summary, after one that was unrolled"
@@ -1937,7 +1939,8 @@ elab "a64_last" : tactic => withoutRecover do evalTactic (← `(tactic| (a64_pos
 inductive RunMode where
   /-- unroll first, summaries if that fails -/
   | all
-  /-- as `all`, but in the claim for any start data, once start data was read and unrolling has failed, that is the end: see `startNote` -/
+  /-- as `all`, but in the claim for any start data, once start data was read and unrolling has failed (not: was stopped, because a loop is
+  too long to unroll), that is the end: see `startNote` -/
   | early
   /-- summaries from the start -/
   | summaries
@@ -1995,11 +1998,12 @@ def a64Run (mode : RunMode) : TacticM Unit := do
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
-      if mode == .early && anyData && (← startRead.get) then
+      if mode == .early && anyData && (← startRead.get) && !(← dueFired.get) then
         -- The claim for any start data, and the run has read such data: whatever it read is in the way of most paths, with summaries
         -- or without. The caller tries the claim with the start data of the image first, and this claim with summaries after that.
         -- But only when unrolling has failed: a run that the rule for later loops stopped may still prove the claim without that rule,
         -- and the caller has no other attempt that unrolls.
+        -- Not when `summaryDue` stopped the run: then nothing has failed yet, and this claim needs its summaries whatever the start data is.
         let putOff {α} (ex : Exception) : TacticM α := throwError "{ex.toMessageData}\n{startNote}"
         if ← laterFired.get then
           try unrollAll ex { noLater := true } catch ex => putOff ex
@@ -2028,7 +2032,8 @@ elab "a64_run_summaries" : tactic => a64Run .summaries
 /-- Proof of `MeetsContract image signature contract`, or of `MeetsContractAnyData ..`, without any input of its own. -/
 macro "prove_contract" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run))
 /-- `prove_contract` for a caller that will try the claim with the start data of the image next: for `MeetsContractAnyData`, when
-start data was read and unrolling has failed (also without the rule for later loops), the run with loop summaries does not follow. The
+start data was read and unrolling has failed (also without the rule for later loops), the run with loop summaries does not follow. If a loop
+is too long to unroll, the summaries follow at once, as in `prove_contract`. The
 message then ends with `startNote`. -/
 macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_early))
 /-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/

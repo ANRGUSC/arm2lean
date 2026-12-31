@@ -49,12 +49,15 @@ as `upgrade_seconds`. It is the same run for a stronger claim, so it is not star
 first run, a second one unrolls without that rule before the summaries wait (`note_bytes`). A first attempt that reads no start data, or that needs no summaries, has the
 same runs as `prove_contract`.
 
-What this order costs: a stronger claim that reads start data and is provable with summaries only. With the stronger claim first and all its runs in one attempt, that run could take what unrolling
-leaves of 285 s (300 s less the 15 s kept back). Now a run of about the same length for `MeetsContract` comes before it, so at most about half is left: a run with summaries of
-more than about 140 s, less when unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been
-`unconditional`; `upgrade_needs` above the time that was left shows such a row. If the attempt at `MeetsContract` fails, the stronger claim still gets its summaries in the time that is
-left; if it runs into the time limit, no time is left and neither claim is proved, also where the summaries would have proved the stronger one. Among the development functions no row that was
-proved before is of this kind.
+The summaries wait only where unrolling has failed. If the first run was stopped because a loop has a summary and no small bound on its iterations (10.), nothing
+has failed yet and the stronger claim needs its summaries in any case: they follow at once in the same attempt, as in `prove_contract`, and `MeetsContract` comes only if they
+fail (`veil_peek`).
+
+What this order costs: a stronger claim that reads start data, whose loops all have small bounds or literal counts, that unrolling doesn't prove and summaries do. Then a run of about
+the same length for `MeetsContract` comes first, so at most about half of the 285 s (300 s less the 15 s kept back) is left: a run with summaries of more than about 140 s, less when
+unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been `unconditional`; `upgrade_needs` above the time
+that was left shows such a row. If the attempt at `MeetsContract` fails, the stronger claim still gets its summaries in the time that is left; if it runs into the time limit, no time is
+left and neither claim is proved, also where the summaries would have proved the stronger one. No development function that was proved before is of this kind.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
