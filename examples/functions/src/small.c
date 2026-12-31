@@ -21,3 +21,7 @@ uint32_t try_lock(uint8_t *p) {
     __atomic_store_n(&p[1], p[1] + 1, __ATOMIC_RELEASE);
     return 1;
 }
+/* buffers of any length: no bound on the number of iterations */
+void number_bytes(uint8_t *p, uint64_t len) { for (uint64_t i = 0; i < len; i++) p[i] = (uint8_t)i; }
+void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len--) *to++ = (uint8_t)~*from++; }
+void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }
