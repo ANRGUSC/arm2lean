@@ -10,4 +10,6 @@ print('control',file=open(__import__('os').environ['ADHOC_OUT']+'/r.txt','a'),*[
 P
 }
 W='{"scalars": [250], "regions": ["0104ff00"]}'
+for n in relay_bytes wipe_front clear16 sum8 count_byte find_first; do run $n $F/elf/$n.elf $F/contracts/$n.json $F/contracts/$n.lean $n; done
+run lamp_15_notches scratch/c/dim_lamp.elf scratch/c/dim_lamp.json scratch/c/few.lean dim_lamp --witness "$W"
 run dim_lamp scratch/c/dim_lamp.elf scratch/c/dim_lamp.json scratch/c/dim_lamp.lean dim_lamp
