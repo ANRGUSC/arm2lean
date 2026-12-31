@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 27 example functions
+python3 examples/functions/run.py                    # all 28 example functions
 ```
 
 ## How it works
@@ -121,6 +121,9 @@ python3 examples/functions/run.py                    # all 27 example functions
    and this rule had asked for one, a third run unrolls as before this rule, in the time that is left (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries of the
    run that gave the proof (0 if it unrolled) and the trial runs of all its runs. In
    the run with summaries, long proofs by linear arithmetic become lemmas of their own: the kernel can take forever to compare two copies of one.
+   There the kernel also works beside the search: each finished path goes at once to a task that checks its theorems one after another (`Chain` in
+   `Main.lean`), before new paths start, and the theorems of one path share their equal parts. The proof ends in the environment that this task has built, so
+   a proof that the kernel refuses is an error there as anywhere. A run without summaries keeps the kernel's work to the end, because it may be given up.
 
 11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
    without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is
@@ -145,6 +148,20 @@ python3 examples/functions/run.py                    # all 27 example functions
    (`tabLong`). A trial run of a loop does the same without a split: a second plan, unless a word from before the loop in that address is below 72.
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
    `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
+12. `Cells.lean`, `LoopCell.lean`: a second shape for step 10, tried where that one finds no plan: loops that keep their counter in memory and
+   wait until it meets a value (`dim_lamp`). Each iteration stores once to the same literal place of a segment, a byte or a 32-bit word, and the stored
+   value is linear in the index. The state at the head is the contents before the loop with one such store on top. The bound comes from the
+   condition to stay in the loop, "the counter is not `y`", also where only the low bits are compared, with a number beside it where the facts
+   give one. The same induction proves that the counter meets `y`, so the loop ends. A loop has no summary of this shape if the bound is not kept (a step of 2, for
+   example), if there is a second store to the segment in an iteration, or if the end changes; `tests/fixtures/meters` has such loops. A loop whose code moves a store
+   from one iteration to the next is not even tried. A counter whose value
+   before the loop is unknown (an input, or a byte that the contract leaves open) gets no summary either: the start has to be a literal, given
+   by the code or by an equation of the byte in the contract (`level == 255` in `dim_lamp`). A bound of at most 64 iterations never starts
+   the run with summaries for this shape. In a run with summaries that a counter in memory started, the other loops with at most 64 iterations are unrolled. In
+   one that the first shape started, a loop with a counter in memory gets a summary whatever its bound is, where it was unrolled before there was this shape.
+   If an attempt that used this shape fails, the goal may be one that only known counts settle (`tests/fixtures/pumps`: a quotient by the count). Then the
+   whole sequence of step 10 follows once more without this shape: unrolling, the summaries of the first shape, and the rest, also where summaries
+   are put off or come first, and all in the time that is left.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
