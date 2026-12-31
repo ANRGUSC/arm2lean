@@ -539,7 +539,11 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
     -- debugging: the kernel's time for each theorem, checked here and now
     if (← IO.getEnv "A64KT").isNone then return ← act
     let t0 ← IO.monoMsNow
-    if let some log ← IO.getEnv "A64LOG" then (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n}"
+    if let some log ← IO.getEnv "A64LOG" then
+      let some info := srcs.findSome? fun e => e.find? n | return
+      let v := info.value?.getD (mkConst ``True)
+      let ty := (toString (← (ppExpr info.type).run')).replace "\n" " "
+      (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n} objects {← v.numObjs} depth {v.approxDepth} uses {v.getUsedConstants.toList.take 40}\nstatement {ty.take 6000}"
     withOptions (fun o => o.setBool `Elab.async false) act
     let some log ← IO.getEnv "A64LOG" | return
     let h ← IO.FS.Handle.mk log .append
