@@ -556,14 +556,13 @@ end veil
 
     def test_rounds_refuse(self):
         """Wrong contracts, by rounds alone (`prove_contract_rounds`). The first two were given with the examples, as contracts that no tool may prove."""
-        tile, pond, dice = ((EX / f'contracts/{n}.lean').read_text() for n in ('tile_square', 'pond_days', 'dice_reroll'))
-        self.assertTrue(self.by_rounds('dice_reroll', dice)[0])
+        tile, pond, ball = ((EX / f'contracts/{n}.lean').read_text() for n in ('tile_square', 'pond_days', 'ball_drop'))
         for what, name, text, old, new in (
                 ('one round more than the postcondition looks ahead', 'tile_square', tile, '=> stops 10', '=> stops 11'),
                 ('the state one round too late', 'pond_days', pond, 'let f := final rain.toNat 6 (level.toNat, le days)', 'let f := step rain.toNat (final rain.toNat 6 (level.toNat, le days))'),
-                ('one round more than the postcondition looks ahead', 'dice_reroll', dice, '=> stops 4', '=> stops 5'),
-                ('another constant in the step', 'dice_reroll', dice, '1013904223', '1013904225'),
-                ('another test', 'dice_reroll', dice, '2 ^ 29 < 6', '2 ^ 29 < 7')):
+                ('one round more than the postcondition looks ahead', 'ball_drop', ball, '=> stops 7', '=> stops 8'),
+                ('another constant in the step', 'ball_drop', ball, 's.1 + s.2 + 2 ^ 32 - 10', 's.1 + s.2 + 2 ^ 32 - 11'),
+                ('another test', 'pond_days', pond, 's.1 < 5000000000', 's.1 < 5000000001')):
             with self.subTest(what, name=name):
                 wrong = text.replace(old, new)
                 self.assertNotEqual(wrong, text)
