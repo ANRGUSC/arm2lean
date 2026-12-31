@@ -9,7 +9,7 @@ exclusives and barriers. No floating point or SIMD, no system registers, no atom
 | `Decode.lean` | `Instr` and `decode` |
 | `Exec.lean` | `exec` for one instruction, `step`, `run` |
 | `Lemmas.lean` | Steps at a known address, conditions after a comparison, composition of runs |
-| `Aapcs.lean`, `Entry.lean`, `AnyData.lean` | The call standard ([cohort.md](cohort.md#the-call-contract)) |
+| `Aapcs.lean`, `Entry.lean`, `AnyData.lean`, `StartData.lean` | The call standard ([cohort.md](cohort.md#the-call-contract)) |
 
 The older `Machine/A64.lean` and `Arm2Lean/` are the smaller models of the first campaigns. New work doesn't use them.
 

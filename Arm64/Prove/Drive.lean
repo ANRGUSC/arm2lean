@@ -1,3 +1,4 @@
+import Arm64.Prove.Recursion
 import Arm64.Prove.Exec
 import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
@@ -193,7 +194,7 @@ def natFacts : Y (List (Expr × Array FVarId)) := do
     if let some e := (← getThe ES).nat[d.fvarId]? then out := e :: out; continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
-    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
+    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Below || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
     let (r, _) ← simp ty c procs
     let e ← match r.proof? with
       | some p => mkEqMP p d.toExpr
@@ -1563,8 +1564,10 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
         let_expr Eq _ _ rhs := ← inferType pr | throwError "load"
         return (rhs, pr)
     if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
+    unless (← foldedDefs.get).isEmpty do if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
+    if isStartData f then startRead.set true
     if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0
     if let some b := natLit? off then
       if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
