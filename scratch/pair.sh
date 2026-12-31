@@ -1,6 +1,6 @@
 #!/bin/bash
 # base and head on one runner, in turn: scratch/pair.sh BASE HEAD ID...   (numbers only)
-b=$1; h=$2; shift 2; R=$PWD; grep -m1 "model name" /proc/cpuinfo | tee "$ADHOC_OUT/pair.txt"
+I=$(realpath "$ADHOC_IMAGES"); O=$(realpath "$ADHOC_OUT"); ADHOC_IMAGES=$I; ADHOC_OUT=$O; b=$1; h=$2; shift 2; R=$PWD; grep -m1 "model name" /proc/cpuinfo | tee "$ADHOC_OUT/pair.txt"
 git fetch -q --depth 1 https://github.com/ANRGUSC/arm2lean $b 2>/dev/null; git fetch -q --depth 1 https://github.com/ANRGUSC/arm2lean $h 2>/dev/null
 for v in base head; do c=$b; [ $v = head ] && c=$h; git worktree add -q -f --detach $R/../$v $c || exit 1
   (cd $R/../$v; lake build Arm64.Prove CC2Lean checkproof > /dev/null 2>&1; echo "$v $(git rev-parse --short HEAD) build $?") | tee -a "$ADHOC_OUT/pair.txt"; done
