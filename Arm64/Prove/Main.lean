@@ -1938,7 +1938,8 @@ elab "a64_run" : tactic => do
       unless gs.isEmpty do throwError "open goals"
      for g in gs do
       let saved ← Meta.saveState
-      try last g catch ex =>
+      let tf ← IO.monoMsNow
+      try (do last g; a64Log fun _ => return s!"finish {(← IO.monoMsNow) - tf} ms") catch ex =>
         -- the contract may read a region as a whole: then its length has to be a number
         let failed ← Meta.saveState
         saved.restore

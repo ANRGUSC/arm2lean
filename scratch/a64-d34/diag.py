@@ -15,7 +15,7 @@ from common import contract, contract_dir, work  # noqa: E402
 
 OUT = pathlib.Path(os.environ.get('ADHOC_OUT', tempfile.mkdtemp()))
 RECORD = re.compile(r'^(\d+ (pc|value|omega\?) |tt: |omega \d+ ms|post goal|open: |split on|loop \d+: |plan \d+ |with(out)? loop summaries|'
-                    r'steps \d+ splits|summary due|retry |admitted: )')
+                    r'steps \d+ splits|summary due|retry |admitted: |finish \d+ ms)')
 # words of Lean's library and of the prover that may be named in a general cause
 VOCAB = ('List.getD getD List.length length List.replicate replicate List.take take List.drop drop List.map map List.range range dropLast '
          'idxOf BitVec.setWidth setWidth BitVec.toNat toNat BitVec.ofNat ofNat BitVec.extractLsb extractLsb BitVec.signExtend signExtend '
@@ -89,7 +89,7 @@ def read_log(path):
 
 def report(claim, recs):
     t0 = t = None
-    heads, ends, opens, steps, admitted = {}, [], [], 0, []
+    heads, ends, opens, steps, admitted, fin = {}, [], [], 0, [], []
     loops, plans, restarts, splits = collections.Counter(), [], [], 0
     name = lambda h: heads.setdefault(h, f'loop {len(heads) + 1}')
     for r in recs:
@@ -105,6 +105,8 @@ def report(claim, recs):
             ends.append(now)
         elif head.startswith('open: '):
             opens.append((now, kind('\n'.join(r))))
+        elif (m := re.match(r'^finish (\d+) ms', head)):
+            fin.append(int(m.group(1)))
         elif head.startswith('admitted: '):
             admitted.append((now, ('step: ' if head.startswith('admitted: step') else '') + general(' '.join(r)[:600])))
         elif head.startswith('split on'):
@@ -136,6 +138,8 @@ def report(claim, recs):
             says(f'  {h}: {len(v)} trial plans, {sum(v) / 1000:.1f} s together, longest {max(v) / 1000:.1f} s')
     for now, what, why in restarts:
         says(f'  restart at {now} s: {what}, since: {why}')
+    if fin:
+        says(f'  contract goals closed: {len(fin)}, {sum(fin) / 1000:.1f} s together, longest {max(fin) / 1000:.1f} s, median {sorted(fin)[len(fin) // 2] / 1000:.1f} s')
     for k, n in collections.Counter(k for _, k in admitted).most_common():
         says(f'  admitted (experiment): {n} x {k}, at seconds ' + ' '.join(str(t) for t, kk in admitted if kk == k)[:300])
     kinds = collections.Counter(k for _, k in opens)
@@ -147,6 +151,7 @@ def report(claim, recs):
 
 def main():
     fid, secs, claims = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+    os.environ['A64STAT'] = '1'
     for k in [c for c in claims if '=' in c]:  # switches of the experiment branch, as NAME=1
         os.environ[k.split('=')[0]] = k.split('=')[1]
         claims.remove(k)
@@ -164,6 +169,9 @@ def main():
         m = re.search(r'loops: (\d+) summaries, (\d+) trial runs, at most (\d+) open', o)
         says(f'{fid} {claim}: {"proved (not judged)" if why is None else why + " / " + core.cause(o)}, {s} s, {peak} MB' +
              (f', loops message: {m.group(1)} summaries, {m.group(2)} trial runs, {m.group(3)} open conditions' if m else ''))
+        st = re.search(r'steps (\d+) splits (\d+) omega (\d+) ms (\d+)', o)
+        if st:
+            says(f'  run tactic: steps {st.group(1)}, splits {st.group(2)}, omega calls {st.group(3)}, {int(st.group(4)) / 1000:.1f} s inside the run, {s - int(st.group(4)) / 1000:.1f} s outside')
         says(f'  error lines {len(re.findall(r"error:", o))}, general cause of the first: {general(o[:3000]) if "error:" in o else "none"}')
         report(claim, read_log(log))
     return 0
