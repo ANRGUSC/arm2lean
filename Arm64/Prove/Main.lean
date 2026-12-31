@@ -507,6 +507,7 @@ empty caches. -/
 def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let saved ← Meta.saveState
   let nat := (← get).nat
+  let st ← get
   act g
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
@@ -520,7 +521,8 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   setEnv env
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
-  modify fun s => { s with nat := nat }
+  -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
+  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead }
   g.assign h
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
@@ -628,8 +630,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
       if let some a := wordLit? w.pc then
         let n := (← get).opens.getD a 0 + 1
         modify fun s => { s with opens := s.opens.insert a n, due := if s.summ then none else some a }
-        let back ← jumpsBack a
-        loopStat.modify fun s => { s with opens := max s.opens n, back := s.back || back }
+        loopStat.modify fun s => { s with opens := max s.opens n }
     allPaths finish new
 
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
@@ -1782,7 +1783,7 @@ where
   /-- Byte `j` of contents that a loop has filled, for any `j`: it is in the filled part or not. -/
   solveFilled (g : MVarId) (depth : Nat) : X Unit := do
     let gs ← script g (← `(tactic| (simp only [Mm.get, fill, gen_one, Size.bytes, getD_flat, flat_len, getD_append, getD_slice, getD_take, getD_drop, getD_bytes,
-      getD_replicate, getD_map_range, getD_map, List.length_replicate, List.length_range, List.length_map, List.length_take, List.length_drop, List.length_append]; skip)))
+      getD_replicate, getD_map_range, getD_map, getD_dropLast, getD_cons, getD_nil, List.length_dropLast, List.length_cons, List.length_nil, List.length_replicate, List.length_range, List.length_map, List.length_take, List.length_drop, List.length_append]; skip)))
     for g in gs do byCondition g depth
   byCondition (g : MVarId) (depth : Nat) (fuel : Nat := 64) : X Unit := g.withContext do
     let ty ← instantiateMVars (← g.getType)
@@ -1794,20 +1795,24 @@ where
       let cx ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
       let (some g, _) ← simpTarget g cx #[← Simp.getSimprocs] | return
       byCondition g depth (fuel - 1)
-    match (← (decideP c).run #[]).1 with
+    let known ← (decideP c).run #[]
+    if let .no h := known.1 then return ← useFact g h
+    -- inside one stored value: each of its bytes alone
+    if let some (j, lo, hi) := span? c then
+      let mut g := g
+      for k in [lo:hi] do
+        let (s1, s2) ← g.withContext do g.byCases (← mkEq j (mkNatLit k)) `hoff
+        let g1 ← subst s1.mvarId s1.fvarId
+        let gs ← script g1 (← `(tactic| (simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, a64_val, CC2Lean.bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])))
+        for g' in gs do byCondition g' depth (fuel - 1)
+        g := s2.mvarId
+      if let some h ← g.withContext do return (← (omegaProve (mkConst ``False)).run #[]).1 then
+        return ← g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+      let some h ← g.withContext do return (← (omegaProve (mkNot c)).run #[]).1 | throwError "offsets"
+      return ← useFact g (← g.withContext <| mkEqFalse h)
+    match known.1 with
     | .yes h | .no h => useFact g h
     | .open_ =>
-      -- inside one stored value: each of its bytes alone
-      if let some (j, lo, hi) := span? c then
-        let mut g := g
-        for k in [lo:hi] do
-          let (s1, s2) ← g.withContext do g.byCases (← mkEq j (mkNatLit k)) `hoff
-          let g1 ← subst s1.mvarId s1.fvarId
-          let gs ← script g1 (← `(tactic| (simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, a64_val, CC2Lean.bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])))
-          for g' in gs do byCondition g' depth (fuel - 1)
-          g := s2.mvarId
-        let some h ← g.withContext do return (← (omegaProve (mkNot c)).run #[]).1 | throwError "offsets"
-        return ← useFact g (← g.withContext <| mkEqFalse h)
       let (s1, s2) ← g.byCases c `h
       useFact s1.mvarId (← s1.mvarId.withContext <| mkEqTrue (mkFVar s1.fvarId))
       useFact s2.mvarId (← s2.mvarId.withContext <| mkEqFalse (mkFVar s2.fvarId))
@@ -1932,8 +1937,8 @@ elab "a64_run" : tactic => do
         | none => failed.restore; throw ex
     let saved ← Meta.saveState
     let (_, st) ← try ((runAll finish g).run cx).run {} catch ex => do
-      -- an unknown number of iterations, or one that this path could not count: once more with loop summaries
-      unless (← loopStat.get).opens ≥ 2 || (← loopStat.get).trials ≥ 1 || (← loopStat.get).back do throw ex
+      -- an unknown number of iterations may be what is in the way: once more with loop summaries
+      unless ← (anyLoop.run cx).run' {} do throw ex
       a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
       -- threads of the first run stop at their next step
       cx.failed.modify (·.or (some ex))

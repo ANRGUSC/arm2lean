@@ -25,8 +25,6 @@ structure LoopStat where
   trials : Nat := 0
   /-- how often one path left the same branch open, at most -/
   opens : Nat := 0
-  /-- whether a branch that jumps back was open -/
-  back : Bool := false
   deriving Inhabited
 initialize loopStat : IO.Ref LoopStat ← IO.mkRef {}
 /-- Loops with at most so many iterations are unrolled, one path for each, as long as that works. For several loops in a row the numbers
@@ -40,12 +38,6 @@ def peek (a : Nat) : X (Option Instr) := do
   let r := instr (← read).image (BitVec.ofNat 64 a)
   codeCache.modify (·.insert a r)
   return r
-
-/-- Whether the instruction is a conditional branch to a lower address. -/
-def jumpsBack (a : Nat) : X Bool := do
-  match ← peek a with
-  | some (.bcond _ d) | some (.cbz _ _ _ d) | some (.tbz _ _ _ d) => return d.msb
-  | _ => return false
 
 /-- The last of the next instructions that jumps back to `h`, and the number of instructions up to it. A body that calls a function, or that
 has more than a few branches, has no summary: this is known before any trial run. -/
@@ -63,6 +55,20 @@ def lastBranch? (h : Nat) : X (Option (Nat × Nat)) := do
       if (a + d.toNat) % 2 ^ 64 == h then last := some (a, k + 1, branches)
   let some (e, n, k) := last | return none
   return if k ≤ 4 then some (e, n) else none
+
+/-- Whether the image has a loop that a summary could be about. Read off the code alone: what the threads of a run have seen so far
+depends on their timing. -/
+def anyLoop : X Bool := do
+  for c in (← read).image.code do
+    for k in [0:c.size / 4] do
+      let a := c.base.toNat + 4 * k
+      let d? := match ← peek a with
+        | some (.b d) | some (.bcond _ d) | some (.cbz _ _ _ d) | some (.tbz _ _ _ d) => some d
+        | _ => none
+      let some d := d? | continue
+      let h := (a + d.toNat) % 2 ^ 64
+      if h ≤ a && c.base.toNat ≤ h then if (← lastBranch? h).isSome then return true
+  return false
 
 /-- The loops that the goal is in: the newest hypothesis, first and last instruction. -/
 def insideLoop? (g : MVarId) : MetaM (Option (LocalDecl × Nat × Nat)) := do
