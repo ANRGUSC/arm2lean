@@ -36,8 +36,10 @@ compares it with the section headers and the load segments, and no hand takes pa
   initialised data from the middle of a section stays `conditional`, with `start` = "time limit".
 - Anything else stays `conditional` and is never counted. The row says why in `not_start_data` and `start`: a reached range holds bytes
   outside the writable sections (padding between two sections that the importer joined into one range), no input was shown to fit, the
-  ELF has no usable list (a thread-local, unloaded or overlapping writable section), the small theorems ran out of time, or Lean refused
+  ELF has no usable list (a thread-local, unloaded or overlapping writable section, see `with_local.c`), the small theorems ran out of time, or Lean refused
   the witness for another reason (that would be a fault of the tool, and the row says so instead of "no input").
+- An ELF without a usable list is not refused. The importer writes a note with the reason in place of the list, the second reader accepts exactly that
+  note, and only if it finds no list itself, and the claims are tried as for any image: `unconditional` stays possible, `start-data` is not.
 - Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
   whether it holds.
 
@@ -51,7 +53,7 @@ same runs as `prove_contract`.
 
 The summaries wait only where unrolling has failed. If the first run was stopped because a loop has a summary and no small bound on its iterations (10.), nothing
 has failed yet and the stronger claim needs its summaries in any case: they follow at once in the same attempt, as in `prove_contract`, and `MeetsContract` comes only if they
-fail (`veil_peek`).
+fail (`veil_third`). In `veil_peek` unrolling does fail, at a goal about a short buffer, so its summaries wait.
 
 What this order costs: a stronger claim that reads start data, whose loops all have small bounds or literal counts, that unrolling doesn't prove and summaries do. Then a run of about
 the same length for `MeetsContract` comes first, so at most about half of the 285 s (300 s less the 15 s kept back) is left: a run with summaries of more than about 140 s, less when

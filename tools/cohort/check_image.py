@@ -2,10 +2,13 @@
 """Compare an imported Lean image with its ELF, byte by byte: check_image.py LEAN_FILE ELF
 Shares no code with the importer: it reads the ELF headers and the Lean text by itself.
 If the Lean text has a `startData`, that list must be every writable section of the ELF, whole: none missing, none more,
-none shorter, every byte as the load segment holds it."""
+none shorter, every byte as the load segment holds it. If this reader finds no such list for the ELF either, the importer's note that
+says why there is none is accepted, word for word. Any other mention of `startData` is refused."""
 import hashlib, re, struct, sys
 
 START = 'the start data is not every writable section of the ELF'
+# the line that the importer writes for an ELF without a usable list (`lean_start` there)
+NOTE = r'\n-- No startData: (?:a writable section is thread-local|a writable section is not in one writable segment|writable sections overlap)\.\n'
 CHUNK = r'⟨0x([0-9a-f]+)#64, (\d+), \[([^\]]*)\]⟩'
 
 
@@ -72,7 +75,9 @@ def check(lean_text, elf):
     if defs:  # the list is compared as a whole; the number of bytes that agree stays that of the image
         m = re.search(r'\ndef startData : List Chunk := \[(.*?)\]\n', lean_text, re.S)
         got = chunks(m.group(1)) if m and len(defs) == 1 else None
-        if got is None or got != start_data(elf, loads):
+        want = start_data(elf, loads)
+        noted = want is None and len(defs) == 1 and re.search(NOTE, lean_text)
+        if not noted and (got is None or got != want):
             return START
     return seen
 

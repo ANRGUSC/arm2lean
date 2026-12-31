@@ -19,11 +19,12 @@ void veil_peek(unsigned char *p, unsigned long n) {
     for (unsigned long i = 0; i < n; i++) p[i] ^= 0x66;
 }
 /* reads `mask` and does not use it, then two loops over one length of at most 48, then a loop of any length: the rule for later loops stops the first run,
-   and without that rule the last loop is too long to unroll */
+   and without that rule the last loop is too long to unroll. Length 4, the shortest in the test, skips the last loop: that path leaves the first
+   loop before the rule counts it, and would come to the last loop in the first run */
 void veil_third(unsigned char *p, unsigned long n, unsigned char *q, unsigned long m) {
     volatile unsigned char mid[48];
     (void)*(volatile unsigned char *)&mask;
     for (unsigned long i = 0; i < n; i++) mid[i] = p[i];
     for (unsigned long i = 0; i < n; i++) p[i] = mid[i] ^ 0x21;
-    for (unsigned long i = 0; i < m; i++) q[i] ^= 0x66;
+    if (n > 4) for (unsigned long i = 0; i < m; i++) q[i] ^= 0x66;
 }
