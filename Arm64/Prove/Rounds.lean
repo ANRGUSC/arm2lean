@@ -39,6 +39,8 @@ structure Walk where
   prove : Expr → MetaM (Option Expr)
   simp : Simp.Context
   procs : Simp.SimprocsArray
+  /-- a line for a trace -/
+  log : (Unit → MetaM String) → MetaM Unit := fun _ => return
 
 /-- Equations between a number of the contract and a word that are proved, as closed statements; `none`: not proved. -/
 initialize proved : IO.Ref (Std.HashMap Expr (Option Name)) ← IO.mkRef {}
@@ -178,8 +180,10 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
       return some h) fun _ => return none
   let some h := r | do
     saved.restore
+    cx.log fun _ => return s!"not proved: {← ppExpr stmt}"
     proved.modify (·.insert stmt none)
     return none
+  cx.log fun _ => return s!"proved: {← ppExpr stmt}"
   let c ← mkAuxTheorem stmt h (zetaDelta := true)
   let some c := c.getAppFn.constName? | return none
   proved.modify (·.insert stmt (some c))
@@ -199,6 +203,7 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
     let some v ← values xs vals (numOf n w) | continue
     table := table.alter v fun a => let a := a.getD #[]; some (if a.size < 4 && !a.contains w then a.push w else a)
   let words := table
+  cx.log fun _ => return s!"{xs.size} inputs, {cx.words.size} words, {table.size} values"
   let used ← IO.mkRef (#[] : Array Expr)
   -- conditionals that stay whole, and what is made of them
   let stuck ← IO.mkRef ({} : Std.HashSet Expr)
@@ -215,6 +220,7 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
             | some h? => pure h?
             | none => do
               let h? ← cx.decide r.expr
+              cx.log fun _ => return s!"condition {← ppExpr r.expr}: {h?.map (·.1)}"
               asked.modify (·.insert r.expr h?)
               pure h?
           h?.mapM fun (b, h) => do return (b, ← mkEqTrans (← r.getProof) h)
@@ -235,7 +241,9 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
         stuck.modify (·.insert e)
         return .done { expr := e }
     if isNumber e && e.hasFVar && !e.hasLooseBVars && (e.getArg! 2).isConstOf ``Nat then
-      if let some v ← values xs vals e then
+      let v? ← values xs vals e
+      cx.log fun _ => return s!"number {← ppExpr e}: {v?.map fun v => words.contains v}"
+      if let some v := v? then
         for w in (words[v]?).getD #[] do
           let some n ← width? w | continue
           if let some h ← equal? cx e w then

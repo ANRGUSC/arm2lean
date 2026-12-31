@@ -145,6 +145,7 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
   let words := words.filter fun t => (t.find? (·.isAppOf ``Mem.read)).isNone
   return {
     words := own ++ words, simp, procs
+    log := fun s => a64Log fun _ => return s!"{← IO.monoMsNow} rounds: {((← s ()).replace "\n" " ").take 600}"
     decide := fun c => do
       match ← (((decideP c).run #[]).run cx).run' {} with
       | (.yes h, _) => return some (true, h)
