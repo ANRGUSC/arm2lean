@@ -1281,7 +1281,12 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
   g.withContext do
     let ty ← whnfR (← instantiateMVars (← g.getType))
     -- a condition that the facts decide, or that selects a list
-    if let some c := findIte ty then
+    let c? := match findIte ty with
+      -- not one inside what a loop has stored, which is a function of the index
+      | some c => if c.hasLooseBVars && (ty.find? (·.isConstOf ``fill)).isSome then
+          (ty.find? fun t => t.isAppOfArity ``ite 5 && !(t.getArg! 1).hasLooseBVars).map (·.getArg! 1) else some c
+      | none => none
+    if let some c := c? then
       if !c.hasLooseBVars && !c.hasExprMVar && !ty.isAppOf ``And then
         let viaFact (g : MVarId) (h : Expr) : X (Option MVarId) := g.withContext do
           -- as a rule for the condition itself: an equation `x = f x` would loop

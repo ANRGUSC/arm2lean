@@ -577,9 +577,12 @@ def grow? (c i : Expr) : Y (Option (Expr × Expr)) := do
 
 /-- The index in the hypothesis of a loop. -/
 def indexOf (ih : Expr) : MetaM Expr := do
-  let .forallE _ hw _ _ := ih.appArg! | throwError "loop"
-  let some x := hw.appFn!.appArg!.appFn!.appArg! |> some | throwError "loop"
-  return x.appArg!
+  let (``Again, #[_, _, p]) := ih.getAppFnArgs | throwError "loop"
+  let .forallE _ hw _ _ := p | throwError "loop"
+  let (``LT.lt, #[_, _, n, _]) := hw.getAppFnArgs | throwError "loop"
+  let (``HAdd.hAdd, #[_, _, _, _, x, _]) := n.getAppFnArgs | throwError "loop"
+  let (``BitVec.toNat, #[_, i]) := x.getAppFnArgs | throwError "loop"
+  return i
 
 /-- The goal is at the head again: it follows from the hypothesis of the loop. -/
 def closeLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit := g.withContext do
@@ -646,7 +649,7 @@ def leaveLoop (g : MVarId) (w : WPv) (ih : LocalDecl) : X (MVarId × Option FVar
       unless ty.containsFVar i.fvarId! do continue
       invs := invs.push d.fvarId
       if eq?.isSome then continue
-      let a := ty.appFn!.appArg!; let b := ty.appArg!
+      let (_, #[_, _, a, b]) := ty.getAppFnArgs | continue
       unless a.isAppOfArity ``BitVec.toNat 2 && b.isAppOfArity ``BitVec.toNat 2 do continue
       let (some va, some vb) := (natLit? a.appFn!.appArg!, natLit? b.appFn!.appArg!) | continue
       for k in if ty.isAppOf ``LT.lt then [1, 0] else [0] do

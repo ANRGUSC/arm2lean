@@ -483,8 +483,10 @@ def powFacts (ps : List Expr) (le : Expr → MetaM (Option Expr)) : MetaM (List 
 def idxOf? (l c : Expr) : MetaM (Option Expr) := do
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
-    if let some e := d.type.find? fun e => e.isAppOfArity ``List.idxOf 4 && e.appArg! == l && (e.appFn!.appArg! == c || ((wordLit? c).isSome && wordLit? c == wordLit? e.appFn!.appArg!)) then
-      return some e
+    let same (e : Expr) : Bool := match e.getAppFnArgs with
+      | (``List.idxOf, #[_, _, c', l']) => l' == l && (c' == c || ((wordLit? c).isSome && wordLit? c == wordLit? c'))
+      | _ => false
+    if let some e := d.type.find? same then return some e
   return none
 
 /-- What the bytes of a list that facts compare with `c` say about the first `c` in it, if a fact speaks about that. -/
