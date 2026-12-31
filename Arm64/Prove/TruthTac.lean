@@ -974,22 +974,55 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
     a64Log fun _ => return s!"bounds: {← ex.toMessageData.toString}"
     return (none, none)
 
-/-- The value of a Boolean term that bounds of its numbers decide, with the proof of `e = value`. -/
-partial def boundsBool (hyps : Array Expr) (cache : IO.Ref (Std.HashMap Expr (Option (Nat × Expr) × Option (Nat × Expr)))) (e : Expr) :
-    MetaM (Option (Bool × Expr)) := do
-  let e := e.consumeMData
+/-- What the evaluation by bounds knows: the facts, the bounds found so far, and how many steps are left. -/
+structure BCx where
+  hyps : Array Expr
+  cache : IO.Ref (Std.HashMap Expr (Option (Nat × Expr) × Option (Nat × Expr)))
+  fuel : IO.Ref Nat
+
+/-- `if c then a else b` when the condition is decided, or when both cases have the same value. `eval` gives the value of a
+branch with its proof, `toE` writes a value as a term. -/
+def bIte {β : Type} [BEq β] (cx : BCx) (α c inst a b : Expr) (decide? : BCx → Expr → MetaM (Option (Bool × Expr)))
+    (eval : BCx → Expr → MetaM (Option (β × Expr))) (toE : β → Expr) : MetaM (Option (β × Expr)) := do
+  match ← decide? cx c with
+  | some (true, hc) =>
+    let some (v, ha) ← eval cx a | return none
+    return some (v, mkAppN (mkConst ``ite_val_pos) #[α, c, inst, a, b, toE v, hc, ha])
+  | some (false, hc) =>
+    let some (v, hb) ← eval cx b | return none
+    return some (v, mkAppN (mkConst ``ite_val_neg) #[α, c, inst, a, b, toE v, hc, hb])
+  | none =>
+    -- both cases, each with what the condition says
+    let some (v, ha) ← withLocalDeclD `hc c fun x => do
+        let some (v, h) ← eval { cx with hyps := cx.hyps.push x, cache := ← IO.mkRef {} } a | return none
+        return some (v, ← mkLambdaFVars #[x] h) | return none
+    let some (v', hb) ← withLocalDeclD `hc (mkNot c) fun x => do
+        let some (v, h) ← eval { cx with hyps := cx.hyps.push x, cache := ← IO.mkRef {} } b | return none
+        return some (v, ← mkLambdaFVars #[x] h) | return none
+    unless v == v' do return none
+    return some (v, mkAppN (mkConst ``ite_val_same) #[α, c, inst, a, b, toE v, ha, hb])
+
+mutual
+/-- A proposition that bounds decide: `(true, proof)` or `(false, proof of the negation)`. -/
+partial def bProp (cx : BCx) (p : Expr) : MetaM (Option (Bool × Expr)) := do
+  let p := p.consumeMData
   let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let bounds (t : Expr) : MetaM (Option (Nat × Expr) × Option (Nat × Expr)) := do
-    if let some b := (← cache.get)[t]? then return b
-    let b ← termBounds t hyps
-    cache.modify (·.insert t b)
+    if let some b := (← cx.cache.get)[t]? then return b
+    let b ← termBounds t cx.hyps
+    cx.cache.modify (·.insert t b)
     return b
-  let lit (x : Expr) : Option Nat := x.nat? <|> x.rawNatLit?
-  -- a comparison: `some (true, proof of p)` or `some (false, proof of ¬ p)`
+  let lit (x : Expr) : MetaM (Option Nat) := do
+    if let some n := x.nat? <|> x.rawNatLit? then return some n
+    if x.hasFVar then return none else closedNat? x
   let cmp (isLe : Bool) (a b : Expr) : MetaM (Option (Bool × Expr)) := do
-    match lit a, lit b with
+    match ← lit a, ← lit b with
+    | some x, some y =>
+      -- two numbers
+      let holds := if isLe then x ≤ y else x < y
+      let h ← mkDecideProof (if holds then p else mkNot p)
+      return some (holds, h)
     | none, some c =>
-      -- `t ≤ c` or `t < c`
       let (lo, hi) ← bounds a
       if let some (U, hU) := hi then
         if isLe && U ≤ c then return some (true, mkAppN (mkConst ``le_of_ub) #[b, mkNatLit U, a, rflB, hU])
@@ -999,68 +1032,130 @@ partial def boundsBool (hyps : Array Expr) (cache : IO.Ref (Std.HashMap Expr (Op
         if !isLe && c ≤ L then return some (false, mkAppN (mkConst ``not_lt_of_lb) #[b, mkNatLit L, a, rflB, hL])
       return none
     | some c, none =>
-      -- `c ≤ t` or `c < t`
+      if isLe && c == 0 then return some (true, mkExpectedPropHint (mkApp (mkConst ``Nat.zero_le) b) p)
       let (lo, hi) ← bounds b
       if let some (L, hL) := lo then
         if isLe && c ≤ L then return some (true, mkAppN (mkConst ``le_of_lb) #[a, mkNatLit L, b, rflB, hL])
         if !isLe && c < L then return some (true, mkAppN (mkConst ``lt_of_lb) #[a, mkNatLit L, b, rflB, hL])
-      if isLe && c == 0 then return some (true, mkApp (mkConst ``Nat.zero_le) b)
       if let some (U, hU) := hi then
         if isLe && U < c then return some (false, mkAppN (mkConst ``not_le_of_ub) #[a, mkNatLit U, b, rflB, hU])
         if !isLe && U ≤ c then return some (false, mkAppN (mkConst ``not_lt_of_ub) #[a, mkNatLit U, b, rflB, hU])
       return none
-    | _, _ => return none
+    | none, none => return none
+  match p.getAppFnArgs with
+  | (``LE.le, #[ty, _, a, b]) => if (← whnfR ty).isConstOf ``Nat then cmp true a b else return none
+  | (``LT.lt, #[ty, _, a, b]) => if (← whnfR ty).isConstOf ``Nat then cmp false a b else return none
+  | (``Eq, #[ty, b, tt]) =>
+    unless (← whnfR ty).isConstOf ``Bool && tt.isConstOf ``true do return none
+    match ← bBool cx b with
+    | some (true, h) => return some (true, h)
+    | some (false, h) => return some (false, ← mkAppM ``Bool.ne_true_of_eq_false #[h])
+    | none => return none
+  | (``Not, #[q]) =>
+    match ← bProp cx q with
+    | some (true, h) => return some (false, ← mkAppM ``not_not_intro #[h])
+    | some (false, h) => return some (true, h)
+    | none => return none
+  | _ => return none
+
+/-- The value of a Boolean term that bounds of its numbers decide, with the proof of `e = value`. What the term is made of is
+unfolded a step at a time, so a contract is evaluated as it stands. -/
+partial def bBool (cx : BCx) (e : Expr) : MetaM (Option (Bool × Expr)) := do
+  let e := e.consumeMData
+  if (← cx.fuel.get) == 0 then return none
+  cx.fuel.modify (· - 1)
+  let boolE (b : Bool) : Expr := mkConst (if b then ``true else ``false)
   match e.getAppFnArgs with
   | (``Bool.true, _) => return some (true, ← mkEqRefl e)
   | (``Bool.false, _) => return some (false, ← mkEqRefl e)
   | (``Bool.and, #[x, y]) =>
-    let rx ← boundsBool hyps cache x
+    let rx ← bBool cx x
     if let some (false, hx) := rx then return some (false, mkApp3 (mkConst ``band_ff_l) x y hx)
-    let ry ← boundsBool hyps cache y
+    let ry ← bBool cx y
     if let some (false, hy) := ry then return some (false, mkApp3 (mkConst ``band_ff_r) x y hy)
     match rx, ry with
     | some (true, hx), some (true, hy) => return some (true, mkApp4 (mkConst ``band_tt) x y hx hy)
     | _, _ => return none
   | (``Bool.or, #[x, y]) =>
-    let rx ← boundsBool hyps cache x
+    let rx ← bBool cx x
     if let some (true, hx) := rx then return some (true, mkApp3 (mkConst ``bor_tt_l) x y hx)
-    let ry ← boundsBool hyps cache y
+    let ry ← bBool cx y
     if let some (true, hy) := ry then return some (true, mkApp3 (mkConst ``bor_tt_r) x y hy)
     match rx, ry with
     | some (false, hx), some (false, hy) => return some (false, mkApp4 (mkConst ``bor_ff) x y hx hy)
     | _, _ => return none
   | (``Bool.not, #[x]) =>
-    match ← boundsBool hyps cache x with
+    match ← bBool cx x with
     | some (true, hx) => return some (false, mkApp2 (mkConst ``bnot_ff) x hx)
     | some (false, hx) => return some (true, mkApp2 (mkConst ``bnot_tt) x hx)
     | none => return none
   | (``Decidable.decide, #[p, inst]) =>
-    let r ← (match p.getAppFnArgs with
-      | (``LE.le, #[ty, _, a, b]) => do if (← whnfR ty).isConstOf ``Nat then cmp true a b else pure none
-      | (``LT.lt, #[ty, _, a, b]) => do if (← whnfR ty).isConstOf ``Nat then cmp false a b else pure none
-      | _ => pure none : MetaM (Option (Bool × Expr)))
-    match r with
+    match ← bProp cx p with
     | some (true, h) => return some (true, mkApp3 (mkConst ``dec_tt') p inst h)
     | some (false, h) => return some (false, mkApp3 (mkConst ``dec_ff') p inst h)
     | none => return none
-  | _ => return none
-
-/-- For a condition `b = true`: a proof of it or of its negation, if bounds of the numbers in `b` decide it. -/
-def boundsDecide (c : Expr) (hyps : Array Expr) : MetaM (Option (Bool × Expr)) := do
-  let cache ← IO.mkRef {}
-  if c.isAppOf ``LE.le || c.isAppOf ``LT.lt then
-    -- a comparison itself
-    let some inst ← (try some <$> synthInstance (mkApp (mkConst ``Decidable) c) catch _ => pure none : MetaM (Option Expr)) | return none
-    match ← boundsBool hyps cache (mkApp2 (mkConst ``Decidable.decide) c inst) with
-    | some (true, h) => return some (true, ← mkAppM ``of_decide_eq_true #[h])
-    | some (false, h) => return some (false, ← mkAppM ``of_decide_eq_false #[h])
+  | (``ite, #[α, c, inst, a, b]) => bIte cx α c inst a b bProp bBool boolE
+  | (``cond, #[α, c, a, b]) =>
+    match ← bBool cx c with
+    | some (true, hc) =>
+      let some (v, ha) ← bBool cx a | return none
+      return some (v, mkAppN (mkConst ``cond_val_tt) #[α, c, a, b, boolE v, hc, ha])
+    | some (false, hc) =>
+      let some (v, hb) ← bBool cx b | return none
+      return some (v, mkAppN (mkConst ``cond_val_ff) #[α, c, a, b, boolE v, hc, hb])
     | none => return none
-  let some (_, b, tt) := c.eq? | return none
-  unless tt.isConstOf ``true do return none
-  match ← boundsBool hyps cache b with
-  | some (true, h) => return some (true, h)
-  | some (false, h) => return some (false, ← mkAppM ``Bool.ne_true_of_eq_false #[h])
-  | none => return none
+  | (``BEq.beq, #[ty, _, a, b]) =>
+    unless (← whnfR ty).isConstOf ``Nat do return none
+    let some (x, ha) ← bNat cx a | return none
+    let some (y, hb) ← bNat cx b | return none
+    let rflV (v : Bool) := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (boolE v)
+    return some (x == y, mkExpectedPropHint (mkAppN (mkConst (if x == y then ``beq_val_tt else ``beq_val_ff)) #[a, b, mkNatLit x, mkNatLit y, ha, hb, rflV (x == y)])
+      (← mkEq e (boolE (x == y))))
+  | (``List.any, #[α, l, f]) =>
+    -- one element at a time
+    let l' ← whnf l
+    match l'.getAppFnArgs with
+    | (``List.nil, _) => return some (false, mkExpectedPropHint (mkApp2 (mkConst ``any_nil_val) α f) (← mkEq e (boolE false)))
+    | (``List.cons, #[_, x, xs]) =>
+      let e' := mkApp2 (mkConst ``Bool.or) (mkApp f x).headBeta (mkApp3 e.getAppFn α xs f)
+      let some (v, h) ← bBool cx e' | return none
+      let step := mkExpectedPropHint (mkApp4 (mkConst ``any_cons_val) α f x xs) (← mkEq e e')
+      return some (v, ← mkEqTrans step h)
+    | _ => return none
+  | _ =>
+    let some e' ← tStep? e | return none
+    let some (v, h) ← bBool cx e' | return none
+    return some (v, mkExpectedPropHint h (← mkEq e (boolE v)))
+
+/-- The number that a term is, by the same evaluation. -/
+partial def bNat (cx : BCx) (e : Expr) : MetaM (Option (Nat × Expr)) := do
+  let e := e.consumeMData
+  if (← cx.fuel.get) == 0 then return none
+  cx.fuel.modify (· - 1)
+  if let some n := e.nat? <|> e.rawNatLit? then return some (n, ← mkEqRefl e)
+  if !e.hasFVar then
+    let some n ← closedNat? e | return none
+    return some (n, mkExpectedPropHint (← mkEqRefl e) (← mkEq e (mkNatLit n)))
+  match e.getAppFnArgs with
+  | (``ite, #[α, c, inst, a, b]) => bIte cx α c inst a b bProp bNat mkNatLit
+  | (``cond, #[α, c, a, b]) =>
+    match ← bBool cx c with
+    | some (true, hc) =>
+      let some (v, ha) ← bNat cx a | return none
+      return some (v, mkAppN (mkConst ``cond_val_tt) #[α, c, a, b, mkNatLit v, hc, ha])
+    | some (false, hc) =>
+      let some (v, hb) ← bNat cx b | return none
+      return some (v, mkAppN (mkConst ``cond_val_ff) #[α, c, a, b, mkNatLit v, hc, hb])
+    | none => return none
+  | _ =>
+    let some e' ← tStep? e | return none
+    let some (v, h) ← bNat cx e' | return none
+    return some (v, mkExpectedPropHint h (← mkEq e (mkNatLit v)))
+end
+
+/-- For a condition: a proof of it or of its negation, if bounds of the numbers in it decide it. -/
+def boundsDecide (c : Expr) (hyps : Array Expr) : MetaM (Option (Bool × Expr)) := do
+  bProp { hyps, cache := ← IO.mkRef {}, fuel := ← IO.mkRef 200000 } c
 
 /-- Proof of `P` from its truth table over at most `maxBits` input bits. `hyps` are proofs of facts that may be used.
 With `free` the facts may bring inputs of their own. `narrow e` gives a bound `e < 2 ^ k` that is better than the width. -/

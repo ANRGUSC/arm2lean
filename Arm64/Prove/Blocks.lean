@@ -469,4 +469,20 @@ theorem bnot_ff {x : Bool} (h : x = true) : (!x) = false := by subst h; rfl
 theorem dec_tt' {p : Prop} [Decidable p] (h : p) : decide p = true := decide_eq_true h
 theorem dec_ff' {p : Prop} [Decidable p] (h : ¬ p) : decide p = false := decide_eq_false h
 
+/-! Values of conditional terms, for the evaluation of a contract by bounds. -/
+theorem ite_val_pos {α : Type} {c : Prop} [Decidable c] {a b v : α} (hc : c) (ha : a = v) : (if c then a else b) = v := by simp [hc, ha]
+theorem ite_val_neg {α : Type} {c : Prop} [Decidable c] {a b v : α} (hc : ¬ c) (hb : b = v) : (if c then a else b) = v := by simp [hc, hb]
+theorem ite_val_same {α : Type} {c : Prop} [Decidable c] {a b v : α} (ha : c → a = v) (hb : ¬ c → b = v) : (if c then a else b) = v := by
+  by_cases h : c
+  · simp [h, ha h]
+  · simp [h, hb h]
+theorem cond_val_tt {α : Type} {c : Bool} {a b v : α} (hc : c = true) (ha : a = v) : (bif c then a else b) = v := by subst hc ha; rfl
+theorem cond_val_ff {α : Type} {c : Bool} {a b v : α} (hc : c = false) (hb : b = v) : (bif c then a else b) = v := by subst hc hb; rfl
+theorem beq_val_tt {a b x y : Nat} (ha : a = x) (hb : b = y) (h : Nat.beq x y = true) : (a == b) = true := by
+  subst ha hb; exact beq_iff_eq.2 (Nat.eq_of_beq_eq_true h)
+theorem beq_val_ff {a b x y : Nat} (ha : a = x) (hb : b = y) (h : Nat.beq x y = false) : (a == b) = false := by
+  subst ha hb; exact beq_eq_false_iff_ne.2 (fun e => by subst e; rw [Nat.beq_refl] at h; cases h)
+theorem any_nil_val {α : Type} (f : α → Bool) : List.any [] f = false := rfl
+theorem any_cons_val {α : Type} (f : α → Bool) (x : α) (xs : List α) : List.any (x :: xs) f = (f x || List.any xs f) := rfl
+
 end Arm64.Prove
