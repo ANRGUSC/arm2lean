@@ -143,6 +143,23 @@ python3 examples/functions/run.py                    # all 27 example functions
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
    `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
+12. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
+   function, and on the inputs of one run every bit plane of the table is constant. That is what the kernel checks (`runsOk`: one shift and one mask for each run and
+   plane, 128 runs at a time, on a slice of the planes), together with the order of the starts. No comparison gets a truth table. The file knows nothing
+   of the machine or of an image. Spellings that are read (`runsTerm?`): `foldl` whose step keeps the value or takes that of the run, by `start ≤ x`, `x < start` and the like, written in place or as
+   a function of its own; a fold over a list of lists; `((runs.reverse.find? fun r => decide (r.1 ≤ x)).map value).getD d`. The element type is free: start and value are functions of it.
+   At the return address three steps go with it. They are used only if the contract's definitions hold lists of 256 elements or more in all, and then
+   *before* the general simplification, which would unfold those lists into one term:
+   - `decidedCases`: a result that is one list for some inputs and another one for the rest becomes the case that the facts decide.
+   - `boundsProve`: the numbers that the contract computes are evaluated by bounds, also a fold over runs when no run starts between the bounds (`RunsBetw`). For inputs past the last run.
+   - `cutProve`: all that the result has from the input comes through one value `R` of a table, and the contract computes a number `u` that agrees with `R` on 64 inputs. Then
+     `R = u` and `R < n` are proved for all inputs by truth tables (11. for `R`, the runs for `u`), and the goal is left with one number below `n`, which the
+     kernel tries in turn. What the result makes of `R` and the contract of `u` (names, digits, a list of bytes) doesn't meet the input at all.
+   Around it: the largest entry of a table of records at the one field that the index reaches (`packed_le_step`, tried after the bound over all entries), bounds through
+   a conditional value such as a sign extension (`ub_ite`), an index that the compiler wrote with `or` as the sum it is (`or_eq_sum`), and a table whose last block is only partly in the image.
+   Examples: `tier_small` (300 runs, a bit field of a record, runs looked for from the end), `tier_staged` (1500 runs, two stages), `layer_label` (400 runs, two digits in a region), `stop_fare`
+   (a signed field of a record as the index of the next table, no list).
+
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
 
@@ -185,8 +202,12 @@ inputs written by hand; like the contracts it is not in this repository.
 - Tables at an index of more than 12 bits need the block rule: one input word of at most 22 bits after the facts, an index that is linear in the low
   bits and in the entry of at most one first table, strides that divide, tables inside one piece of the image. A table at an index that mixes two
   inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
-- A contract that lists thousands of runs or ranges costs one truth table per comparison (262 KB each at 21 input bits); several thousand
-  don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- A contract that lists ranges with `List.any`, or runs in a spelling that 12. doesn't read (a recursive function over the list, an index from `countP`), costs one truth
+  table per comparison (262 KB each at 21 input bits); several thousand don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- Sorted runs need the input word itself as the argument of the fold, not a part of it, and all starts within the input's range after the facts. Two shapes are not covered:
+  a table with one entry for several inputs (`t[x >> 3]`) against runs over `x`, since the table's index must run with the low bits of the input (11.); and a result made
+  from the table's value *and* from other bits of the input, since the step to one number needs a value that equals a number of the contract and a result that has nothing else
+  from the input. `tests/fixtures/runs/valve_frame` has both and is a test that expects `inconclusive`.
 - The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
   other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
