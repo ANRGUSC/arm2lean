@@ -55,7 +55,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 19 example functions
+python3 examples/functions/run.py                    # all 20 example functions
 ```
 
 ## How it works
@@ -88,10 +88,12 @@ python3 examples/functions/run.py                    # all 19 example functions
    the loop: registers that grow by a constant per iteration, as 64-bit words or in their lower part with 0 or anything above it, other registers that can hold
    anything, at most one store per segment and iteration, each next to the last one, and bounds on `i` read off the condition to stay in the
    loop. `fill off n g f` describes what such a loop has stored: `n` bytes from `off` on are a function `g` of the index, the others are as before.
-   If a bound is missing and a register of the loop is shifted by an unknown small word, the path is split on that word first.
+   If a bound is missing and a register that the loop changes holds a shift by an unknown small word, the path is split on that word first (`wipe_front`).
+   That does not look at a limit that stays fixed in the loop, and if the count is a literal after the split, the loop is unrolled like any other
+   literal count: a count of `512 << k` runs into the time limit either way. If an address in the loop depends on an open condition, the path is split on that.
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
-   last resort: loops are unrolled first. The proof starts again with summaries if that fails, or as soon as a path comes back to a loop whose exit was open, that has
-   a summary and that nothing bounds by 64 iterations; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+   last resort: loops are unrolled first. The proof starts again with summaries if that fails and the image has a loop of this shape, or as soon as a path comes back to a
+   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -127,7 +129,7 @@ inputs written by hand; like the contracts it is not in this repository.
 - A loop with an unknown number of iterations has a summary if its registers and stores have the shape described above, it stays inside a
   stretch of at most 64 instructions, calls nothing, leaves the exclusive monitor alone, and is left by a comparison that is linear in the index.
   Fills, copies and bytewise changes in place are of this kind (`number_bytes`, `take_inverted`, `keep_bits`, for buffers of any length). There is no summary for a
-  value that is built up over the iterations (a sum, a checksum), for a loop that data ends (a search for a terminator), for several stores to one
+  value that is built up over the iterations (a sum, a checksum), for a loop that data ends, except a search for the first 0 of a string whose length the contract states with `List.idxOf`, for several stores to one
   segment in one iteration (STP too), or for a load of what the same loop has stored. A contract about stored values wider than a byte was not tried.
 - Loops without a summary need a bound that follows from the contract and are unrolled, one path per count. Several consecutive ones with
   independent counts up to 64 or more exceed the 5 minutes.
