@@ -484,6 +484,39 @@ end veil
             rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
             self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
 
+    def test_cases_come_before_the_bounds_of_tables(self):
+        """`trim` and `dwell` (tests/fixtures/tables/steps.c) read a small table at the square of a small input. Linear arithmetic finds no bound of
+        such an index, and the split into the values of the input settles it. The bounds from the entries of tables must not come first: with
+        them `trim` stayed open, and `dwell` took several times the memory. A wrong constant is refused."""
+        def text(name, args, post):
+            return f"""import CC2Lean
+open CC2Lean
+namespace {name}
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [{', '.join('_' for _ in args)}], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [{', '.join(args)}], [] => {''.join(f'let {a} := ({a}.truncate 32).toNat; ' for a in args)}o.ret.toNat == {post}
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[{', '.join('1' for _ in args)}], []⟩, by decide⟩
+end {name}
+"""
+        def run(name, args, post):
+            sig = json.dumps({'params': [{'kind': 'u32'} for _ in args], 'returns': 'u32'})
+            return self.run_tool(ROOT / f'tests/fixtures/tables/{name}.elf', sig, text(name, args, post), f'{name}.contract')
+        trim = 'if x < 45 then (y + 4294967296 - (9 * (x * x / 32) + 4) % 128 * 3) % 4294967296 else y'
+        with self.subTest('trim'):
+            row, out = run('trim', 'xy', trim)
+            self.assertEqual(row['label'], 'unconditional', out)
+        with self.subTest('trim, wrong for one input'):
+            row, out = run('trim', 'xy', trim.replace('* 3)', '* (if x = 44 then 2 else 3))'))
+            self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        with self.subTest('dwell'):
+            row, out = run('dwell', 'x', 'if x < 66 then (List.range ((3 * (x * x / 64) + 2) % 14)).foldl (fun r i => (r * 5 % 4294967296) ^^^ i) 1 else 0')
+            self.assertEqual(row['label'], 'unconditional', out)
+            self.assertLess(row['peak_mb'], 2600, out)
+
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertIsNone(core.compile_module(pathlib.Path(t), 'M', 'def x := 1\n', 60)[3])
