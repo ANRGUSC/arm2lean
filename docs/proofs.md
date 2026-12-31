@@ -14,7 +14,9 @@ contract allows fits into memory. It looks for one at the edges of the types, or
 `unconditional`. If only `MeetsContract` can be proved, the label is `conditional`, with the cause "start values of globals".
 The order of the work inside the time limit: the stronger claim first. If its run without loop summaries (10.) has read a byte of writable data as the call
 finds it, an unknown byte in that claim, and fails, its run with summaries waits (`prove_contract_early`): `MeetsContract` is tried next, and then the stronger claim
-once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt as `upgrade_seconds`. A first attempt that reads no start data, or that
+once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt as `upgrade_seconds`.
+It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then `upgrade_seconds` is 0, and the label `conditional` says
+that the stronger claim failed without summaries and had no time with them. A first attempt that reads no start data, or that
 needs no second run, goes as before: no run of the old order is left out, and only an attempt that has read start data changes its place.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from

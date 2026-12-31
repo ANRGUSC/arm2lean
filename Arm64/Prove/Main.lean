@@ -1962,6 +1962,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         | none => failed.restore; throw ex
     let saved ← Meta.saveState
     let anyData := ((← getLCtx).findFromUserName? `fD).isSome
+    let again ← IO.mkRef (none : Option Nat)
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
@@ -1974,6 +1975,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       -- threads of the first run stop at their next step
       cx.failed.modify (·.or (some ex))
       saved.restore
+      again.set (some ((← IO.monoMsNow) - t0))
       let cx ← unsafe mkCx imgE
       try ((runAll finish g).run cx).run { summ := true } catch ex => do
         -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
@@ -1985,6 +1987,8 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         ((runAll finish g).run cx).run { noLater := true }
     let ls ← loopStat.get
     logInfo m!"loops: {ls.used.length} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
+    -- for a caller that wants to know how long the same run would take for another claim
+    if let some ms ← again.get then logInfo m!"the run with loop summaries started after {ms} ms"
     let t1 ← IO.monoMsNow
     if (← IO.getEnv "A64STAT").isSome then
       IO.eprintln s!"steps {st.steps} splits {st.paths} omega {st.omegas} ms {t1 - t0}"
