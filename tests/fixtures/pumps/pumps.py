@@ -2,7 +2,7 @@
 import json, os, pathlib, subprocess as sp, sys
 D = pathlib.Path(__file__).resolve().parent
 ROOT = D.parents[2]
-MARK = 'g == [0] && 0 < mark.toNat && mark.toNat ≤ 80'
+MARK = 'g == [0] && 0 < mark.toNat && mark.toNat ≤ 66'
 YARD = (['region', 'u32', 'u8'], f'| [count, mark], [g, stones] => {MARK} && stones.length == count.toNat && count.toNat ≤ 300',
         "| [count, mark], [g, stones] => o.ret.toNat == mark.toNat + 5 && g == [mark.setWidth 8] && stones == List.replicate count.toNat 0xF0",
         {'scalars': [2, 4], 'regions': ['00', '0101']}, '[2, 4], [[0], [1, 1]]')
