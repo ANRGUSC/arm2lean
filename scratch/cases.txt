@@ -43,3 +43,5 @@ pick_long pick_long proved
 pick_start pick_start proved
 quot_mid quot_few proved
 comb_mid comb_few proved
+quot_wide quot_few proved
+quot_late late proved
