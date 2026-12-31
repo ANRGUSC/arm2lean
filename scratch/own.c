@@ -72,3 +72,9 @@ DUO(turn, (c * c + 7) % 11u)
 DUO(quot, (c * c + c) / (c + 1))
 DUO(comb, c ^ 0xffu)
 DUO(pick, (c & 0x55u) + (c & 0xaau))
+/* fifth batch: the long loop with a counter in a register comes first */
+uint32_t late(vb *knob, uint8_t *row, uint32_t n, uint8_t stop) {
+  for (uint32_t i = 0; i < n; i++) row[i] = 7;
+  uint32_t c = 0; do { c++; *knob = *knob - 1; } while (*knob != stop);
+  return (c * c + c) / (c + 1);
+}

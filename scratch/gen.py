@@ -36,6 +36,9 @@ for op, f in {'cube': 'K * K * K', 'hash': '(K * 2654435761 % 4294967296) / 1342
 for op, f in {'quot': 'K', 'comb': 's.toNat'}.items():
     e, a, b, pre, post, w, x = C[f'{op}_few']
     C[f'{op}_mid'] = (e, a, b, pre.replace('243', '195'), post, w, x)
+e, a, b, pre, post, w, x = C['quot_few']
+C['quot_wide'] = (e, a, b, pre.replace('243', '170'), post, w, x)
+C['quot_late'] = ('late', a, b, pre.replace('243', '170'), post, w, x)
 import re
 def wit(w):
     a, b = w.split('], [', 1) if '], [' in w else (w, ']')
