@@ -537,6 +537,8 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
 def omegaProve (p : Expr) : Y (Option Expr) := do
   modifyThe ES fun s => { s with omegas := s.omegas + 1 }
+  -- debugging: a call that never comes back is the last line
+  if (← IO.getEnv "A64OMEGA").isSome then a64Log fun _ => return s!"{← IO.monoMsNow} omega? {((toString (← ppExpr p)).replace "\n" " ").take 220}"
   -- only facts that are linked to the goal through common variables
   let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
   let mut left := (← firstFacts) ++ (← natFacts)

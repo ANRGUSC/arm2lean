@@ -1366,13 +1366,10 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
     if !ty.hasFVar then
       if let some h ← observing? (m := MetaM) (decideChecked ty) then g.assign h; return
     a64Log fun _ => return s!"open: {← ppGoal g}"
-    -- one element of a list without its last one, or of an explicit list, at an index that isn't a literal
-    if depth < 9 then
-      let there (t : Expr) : Bool := t.isAppOfArity ``List.getD 4 && !t.hasLooseBVars &&
-        ((t.getArg! 1).isAppOf ``List.dropLast || ((t.getArg! 1).isAppOf ``List.cons && (natLit? (t.getArg! 2)).isNone))
-      if (ty.find? there).isSome then
-        for g in ← script g (← `(tactic| simp only [getD_dropLast, getD_cons, getD_nil])) do solveValue g (depth + 1)
-        return
+    -- one element of a list without its last one
+    if depth < 9 && (ty.find? fun t => t.isAppOfArity ``List.getD 4 && !t.hasLooseBVars && (t.getArg! 1).isAppOf ``List.dropLast).isSome then
+      for g in ← script g (← `(tactic| simp only [getD_dropLast])) do solveValue g (depth + 1)
+      return
     -- the same byte of a list, by two names of its index
     if let some (_, a, b) := ty.eq? then
       if a.isAppOfArity ``List.getD 4 && b.isAppOfArity ``List.getD 4 && a.getArg! 1 == b.getArg! 1 then
@@ -1493,6 +1490,10 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
         if ← bitwise m.mvarId! then
           g.assign (mkApp d.toExpr m)
           return
+    -- one element of an explicit list at an unknown index: one condition for each element, so only when all else has failed
+    if depth < 9 && (ty.find? fun t => t.isAppOfArity ``List.getD 4 && !t.hasLooseBVars && (t.getArg! 1).isAppOf ``List.cons && (natLit? (t.getArg! 2)).isNone).isSome then
+      for g in ← script g (← `(tactic| simp only [getD_cons, getD_nil])) do solveValue g (depth + 1)
+      return
     throwError "not solved: {← ppGoal g}"
 where
   /-- A condition in a term that has no condition inside. -/
