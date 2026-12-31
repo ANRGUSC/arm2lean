@@ -1104,6 +1104,13 @@ def smallBounds : MetaM (Std.HashMap Expr Nat) := do
       | _ => none
     if let some (a, n) := bound? then
       let x := if a.isAppOfArity ``BitVec.toNat 2 then a.appArg! else a
+      -- a bound on a word shifted right bounds the word
+      let (x, n) := match x.getAppFnArgs with
+        | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, c]) =>
+          match (if cTy.isConstOf ``Nat then c.nat? <|> c.rawNatLit? else none) with
+          | some cn => if a.isAppOfArity ``BitVec.toNat 2 && cn < 64 then (y, (n + 1) * 2 ^ cn - 1) else (x, n)
+          | none => (x, n)
+        | _ => (x, n)
       let k := if n == 0 then 1 else n.log2 + 1
       small := small.insert x (min k (small.getD x 1000))
   return small
@@ -1116,6 +1123,21 @@ def boundOf (small : Std.HashMap Expr Nat) (e : Expr) : MetaM (Option (Nat × Ex
     if d.isImplementationDetail then continue
     unless d.type.isAppOf ``LT.lt || d.type.isAppOf ``LE.le do continue
     unless (d.type.find? (· == e.appArg!)).isSome do continue
+    -- a fact about the word shifted right, as a fact about the number
+    let shifted : Bool := match d.type.getAppArgs with
+      | #[_, _, l, _] => l.isAppOfArity ``BitVec.toNat 2 && (match l.appArg!.getAppFnArgs with
+        | (``HShiftRight.hShiftRight, #[_, cTy, _, _, y, _]) => cTy.isConstOf ``Nat && y == e.appArg!
+        | _ => false)
+      | _ => false
+    if shifted then
+      let r ← (try
+        let f ← mkAppM (if d.type.isAppOf ``LE.le then ``shr_le else ``shr_lt) #[d.toExpr]
+        match ← omegaFacts #[f] (← mkAppM ``LT.lt #[e, mkNatLit (2 ^ k)]) with
+        | some h => pure (some (k, ← mkExpectedTypeHint h lt))
+        | none => pure none
+      catch _ => pure none : MetaM (Option (Nat × Expr)))
+      if r.isSome then return r
+      continue
     let n ← mkFreshExprMVar (← mkArrow d.type (← mkAppM ``LT.lt #[e, mkNatLit (2 ^ k)]))
     let ok ← (try
       let known := (← getLCtx).getFVarIds
@@ -1660,15 +1682,22 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
     let B := (List.range (n / sz.bytes)).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (e * sz.bytes + k))).toNat) 0
     -- no news if the largest entry fills the width
     if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
+    -- the entries as one number, read by the kernel a stretch at a time: a read through the image would cost it
+    -- thousands of steps, and it keeps the numbers of one check until the check ends
+    let some (TE, hP) ← (try some <$> packedTable imgE kE n catch _ => pure none : MetaM _) | continue
     let bytesE := mkApp (mkConst ``Size.bytes) szE
-    let pred ← withLocalDeclD `j (mkConst ``Nat) fun j => do
-      let at_ ← mkAppM ``HAdd.hAdd #[mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 64) j, kE]
-      let rd := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) (mkApp3 (mkConst ``Mem.read) (mkApp (mkConst ``Image.rom) imgE) szE at_)
-      let off ← mkAppM ``Nat.beq #[← mkAppM ``HMod.hMod #[j, bytesE], mkNatLit 0]
-      mkLambdaFVars #[j] (← mkAppM ``or #[← mkAppM ``not #[off], ← mkAppM ``Nat.ble #[rd, mkNatLit B]])
-    let hB ← mkExpectedTypeHint boolRfl (← mkEq (mkApp2 (mkConst ``allB) (mkNatLit n) pred) (mkConst ``true))
+    let cnt := n / sz.bytes
+    let le (e : Expr) : MetaM Expr := do
+      return mkApp2 (mkConst ``Nat.ble) (mkApp3 (mkConst ``rdP) TE (← mkAppM ``HMul.hMul #[e, bytesE]) bytesE) (mkNatLit B)
+    let pB ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← le e)
+    let Q ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← mkEq (← le e) (mkConst ``true))
+    let hAll ← uptoParts Q cnt 1024 fun j0 m => do
+      let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
+      let hc ← mkAuxTheorem (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl (zetaDelta := true)
+      return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
     let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
-    let proof ← mkNamed ``tab_le [(`img, imgE), (`sz, szE), (`k, kE), (`i, i), (`n, mkNatLit n), (`B, mkNatLit B), (`hi, hp), (`hs, hs), (`hB, hB)]
+    let hp' ← mkExpectedTypeHint hp (← mkAppM ``LT.lt #[iN, ← mkAppM ``HMul.hMul #[mkRawNatLit cnt, bytesE]])
+    let proof := mkAppN (mkConst ``packed_le) #[imgE, kE, mkRawNatLit n, TE, hP, szE, i, mkRawNatLit cnt, mkNatLit B, boolRfl, hp', hs, hAll]
     out := out.push (fact, ← mkExpectedTypeHint proof fact)
   return out
 
@@ -1843,12 +1872,8 @@ where
         let far := tableRoom img k sz.bytes
         for n in ([32768, 65536, 131072, 262144, 524288].filter (· < far)) ++ [far] do
           let some hi ← omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n]) | continue
-          let pred ← withLocalDeclD `j (mkConst ``Nat) fun j => do
-            let at_ ← mkAppM ``HAdd.hAdd #[mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 64) j, kE]
-            let off ← mkAppM ``Nat.beq #[← mkAppM ``HMod.hMod #[j, bytesE], mkNatLit 0]
-            mkLambdaFVars #[j] (← mkAppM ``or #[← mkAppM ``not #[off], mkApp3 (mkConst ``codeHas) (← read).imgE at_ bytesE])
-          let hall ← mkExpectedTypeHint boolRfl (← mkEq (mkApp2 (mkConst ``allB) (mkNatLit n) pred) (mkConst ``true))
-          let hk := mkAppN (mkConst ``tab_has) #[(← read).imgE, toExpr sz, kE, mkNatLit n, hall]
+          -- the table lies in one piece of the image, so every entry is in the image
+          let hk := mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl]
           return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
       return none
     if let some r ← attempt then return r

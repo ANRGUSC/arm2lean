@@ -813,6 +813,8 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
   -- most often the facts don't matter
   let h0? ← if hyps.size > 6 then truthProve ty #[] narrow else pure none
   let h? ← if h0?.isSome then pure h0? else truthProve ty hyps narrow
+  -- a table of the image at an index of many bits: block by block, for a few bits more
+  let h? ← if h?.isSome then pure h? else truthProve ty hyps narrow (maxBits := 22) (blk := true)
   let h? ← if h?.isSome then pure h? else do
     -- a few bits too many
     let xs ← smallVars ty

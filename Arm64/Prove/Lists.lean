@@ -177,25 +177,4 @@ instance (priority := high) decAll {w : Nat} {P : BitVec w → Prop} [DecidableP
     exact this _)
 
 
-/-! ### Tables of the image -/
-
-/-- A value read from a table of the image is at most the largest of the entries that the index can reach. The kernel reads them. -/
-theorem tab_le {img : Image} {sz : Size} {k i : Word} {n B : Nat} (hi : i.toNat < n) (hs : i.toNat % sz.bytes = 0)
-    (hB : allB n (fun j => !Nat.beq (j % sz.bytes) 0 || Nat.ble (img.rom.read sz (BitVec.ofNat 64 j + k)).toNat B) = true) :
-    (img.rom.read sz (i + k)).toNat ≤ B := by
-  have h : (!Nat.beq (i.toNat % sz.bytes) 0 || Nat.ble (img.rom.read sz (BitVec.ofNat 64 i.toNat + k)).toNat B) = true :=
-    allB_spec _ hB i.toNat hi
-  have e : BitVec.ofNat 64 i.toNat = i := by simp
-  rw [hs, e] at h
-  exact Nat.le_of_ble_eq_true h
-
-/-- Every entry of a table is in the image, by enumeration. For tables that are too long for `decide`. -/
-theorem tab_has {img : Image} {sz : Size} {k : Word} {n : Nat}
-    (h : allB n (fun j => !Nat.beq (j % sz.bytes) 0 || codeHas img (BitVec.ofNat 64 j + k) sz.bytes) = true) :
-    ∀ j < n, j % sz.bytes = 0 → codeHas img (BitVec.ofNat 64 j + k) sz.bytes = true := by
-  intro j hj hs
-  have h' : (!Nat.beq (j % sz.bytes) 0 || codeHas img (BitVec.ofNat 64 j + k) sz.bytes) = true := allB_spec _ h j hj
-  rw [hs] at h'
-  exact h'
-
 end Arm64.Prove
