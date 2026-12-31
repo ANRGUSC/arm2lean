@@ -535,14 +535,6 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
   | .thmInfo v => addDecl (.thmDecl v)
   | .defnInfo v => addDecl (.defnDecl v)
   | _ => throwError "constant {n}"
-  if (← IO.getEnv "A64SYNC").isSome then
-    let t0 ← IO.monoMsNow
-    if let some f ← IO.getEnv "A64LOG" then
-      let h ← IO.FS.Handle.mk f .append
-      h.putStrLn s!"adopt {n} {info.type.getForallBody.getAppFn.constName?} of {info.type.getForallBody.getAppArgs.map (·.getAppFn.constName?)}"
-      h.flush
-      let _ ← IO.wait (← getEnv).checked
-      h.putStrLn s!"adopted {(← IO.monoMsNow) - t0} ms"
 
 /-- Prove `g` in a thread of its own. The result is the action that waits for the proof and assigns `g`. The thread leaves out the
 kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. -/
@@ -937,6 +929,22 @@ def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
     g ← try g.clear d.fvarId catch _ => pure g
   return (g, out)
 
+/-- The number of list cells in a term, up to `max`. -/
+partial def listCount (e : Expr) (max : Nat) : Nat := Id.run do
+  let mut n := 0
+  let mut todo := #[e]
+  while !todo.isEmpty && n < max do
+    let e := todo.back!; todo := todo.pop
+    match e with
+    | .app f a =>
+      if e.isAppOfArity ``List.cons 3 then n := n + 1
+      todo := (todo.push f).push a
+    | .lam _ _ b _ => todo := todo.push b
+    | .letE _ _ v b _ => todo := (todo.push v).push b
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return n
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -948,6 +956,9 @@ elab "a64_post" : tactic => do
   let v ← getConstInfoDefn cE.constName!
   let defs ← ownDefs v.value.getAppArgs[1]!.constName!
   let ids := (#[cE.constName!] ++ defs).map fun n => mkIdent n
+  let longList ← defs.anyM fun n => do
+    let some v := (← getConstInfo n).value? | return false
+    return listCount v 256 ≥ 256
   -- explicit outputs
   let ((outs, ho), (ret, hr), hs) ← g.withContext do
     let hE ← findOk w.E
@@ -1025,10 +1036,12 @@ elab "a64_post" : tactic => do
         | some (true, h) => g.assign h; return true
         | _ =>
           -- the same for the numbers inside a result that is not a condition itself, as a list of bytes
+          -- only for a contract with a long list: unfolding that list into one term is what the old way would do next
+          unless longList do return false
           let ty ← instantiateMVars (← g.getType)
-          if let some h ← withDeep (boundsProve ty hyps) then g.assign h; return true
+          if let some h ← withDeep (decidedCases ty hyps (boundsProve · hyps)) then g.assign h; return true
           -- a value from a table at an index of many bits, and a number that the contract computes: equal, then one small number
-          let some h ← withDeep (cutProve ty hyps (boundOf small)) | return false
+          let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small))) | return false
           g.assign h; return true : MetaM Bool) then continue
     let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
     let simpAt (h : Option Term) : TacticM Unit := do

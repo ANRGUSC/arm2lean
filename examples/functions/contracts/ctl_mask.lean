@@ -1,0 +1,12 @@
+import CC2Lean
+open CC2Lean
+namespace ctl_mask
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [_], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [pick], [] => o.ret.toNat == (11 * pick.toNat + 4) % 32
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[7], []⟩, by decide⟩
+end ctl_mask

@@ -9,6 +9,9 @@ ROOT = D.parents[1]
 RUST = {'hex_value', 'saturating_sub', 'round_up8', 'bit_length', 'swap_ends'}
 
 
+OWN_FILE = {'tier_small', 'tier_staged', 'tier_bytes', 'ctl_small', 'ctl_mask'}   # one C file each
+
+
 def build(name, tmp):
     o = tmp / f'{name}.o'
     if name in RUST:
@@ -16,7 +19,7 @@ def build(name, tmp):
                 f'--remap-path-prefix={D}=/examples', D / 'src/small.rs', '-o', o], check=True)
     else:
         sp.run([os.environ.get('CLANG', '/usr/bin/clang'), '-Os', '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-mgeneral-regs-only',
-                '--target=aarch64-unknown-none-elf', '-c', D / 'src/small.c', '-o', o], check=True)
+                '--target=aarch64-unknown-none-elf', '-c', D / f'src/{name if name in OWN_FILE else "small"}.c', '-o', o], check=True)
     sp.run([os.environ.get('LLD', 'ld.lld'), '-static', '--gc-sections', '--build-id=none', '-z', 'max-page-size=4096', '-T', ROOT / 'bench/image.ld', '-e', name, '-u', name,
             o, '-o', D / f'elf/{name}.elf'], check=True)
 
