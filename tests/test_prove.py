@@ -478,6 +478,35 @@ end veil
                 self.assertEqual(row['label'], 'unconditional', out)
                 self.assertRegex(out, rf'loops: {used} summaries')
 
+    def test_kernel_beside_the_search(self):
+        """In a run with loop summaries the paths are proved without the kernel, and `Chain` has it check them in another environment. It takes a theorem
+        with the one that this needs, and it refuses a wrong proof, also where only a theorem that is needed has one, and whatever comes after it."""
+        text = """import Arm64.Prove
+open Lean Meta Arm64.Prove
+def tryChain (vals : List (Name × Expr × Expr)) (ask : List Name) : MetaM Unit := do
+  let base ← getEnv
+  let chain : Chain ← Std.Mutex.new (Task.pure (Except.ok base))
+  let failed ← IO.mkRef none
+  withOptions (fun o => o.setBool `debug.skipKernelTC true) do
+    for (n, ty, v) in vals do addDecl (.thmDecl { name := n, levelParams := [], type := ty, value := v })
+    for n in ask do chain.add failed (← getEnv) #[n]
+  setEnv base
+  let said ← try
+      let env ← chain.wait
+      pure s!"checked {ask.all fun n => (env.checked.get.find? n).isSome} {vals.length}"
+    catch _ => pure "refused"
+  logInfo m!"{said}"
+run_meta tryChain [(`one, mkConst ``True, mkConst ``True.intro), (`two, mkConst ``True, mkConst `one)] [`two]
+run_meta tryChain [(`one, mkConst ``False, mkConst ``True.intro)] [`one]
+run_meta tryChain [(`one, mkConst ``False, mkConst ``True.intro), (`two, mkConst ``False, mkConst `one)] [`two]
+run_meta tryChain [(`one, mkConst ``False, mkConst ``True.intro), (`two, mkConst ``True, mkConst ``True.intro)] [`one, `two]
+"""
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / 'c.lean'
+            f.write_text(text)
+            out, _, _, why = core.lean([f], [core.LIB], 120)
+        self.assertEqual((re.findall(r'info: (.*)', out), why), (['checked true 2', 'refused', 'refused', 'refused'], None), out)
+
     def test_goals_that_only_known_counts_settle(self):
         """The loop has a summary with its counter in memory, but the goal after it needs the count as a number. All that the prover did before there
         was this shape follows: unrolling for any start data where a start byte was read (`pump_season`), and the summary of the long loop with

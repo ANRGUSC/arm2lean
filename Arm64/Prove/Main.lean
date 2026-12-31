@@ -506,9 +506,8 @@ def lengthWords : MetaM (Array Expr) := do
 /-- Add the constants `ns` of `src`, and all that they need, to the environment of the chain. The kernel checks each of them there, in a task that
 follows the one before and that goes before new paths. A constant that `src` doesn't have comes from a path that ended earlier, so the chain has it already.
 After an error of the run the tasks that are left end at once. -/
-def Chain.add (c : Chain) (src : Environment) (ns : Array Name) : X Unit := do
+def Chain.add (c : Chain) (failed : IO.Ref (Option Exception)) (src : Environment) (ns : Array Name) : CoreM Unit := do
   let opts ← getOptions
-  let failed := (← read).failed
   let act (env : Environment) : EIO Exception Environment := do
     let kenv := env.checked.get
     -- a constant comes after those that it uses
@@ -545,6 +544,12 @@ def Chain.add (c : Chain) (src : Environment) (ns : Array Name) : X Unit := do
       | .ok env => act env
       | .error e => throw e : BaseIO _))
 
+/-- The environment with all that was added, once the kernel has checked it. An error if it has refused something. -/
+def Chain.wait (c : Chain) : CoreM Environment := do
+  match ← IO.wait (← c.atomically get) with
+  | .ok env => return env
+  | .error e => throw e
+
 /-- Prove a goal as a theorem of its own. What was built on the way is given back to the memory, and the kernel starts with
 empty caches. -/
 def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
@@ -565,7 +570,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
-  if let some c := (← read).chain then c.add env h.getUsedConstants
+  if let some c := (← read).chain then c.add (← read).failed env h.getUsedConstants
   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
   g.assign h
 
@@ -2049,7 +2054,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       -- this thread leaves out the kernel as the others do: what it proves goes the same way
       try withOptions (fun o => o.setBool `debug.skipKernelTC true) do
         let r ← ((runAll finish g).run cx).run s
-        ((Chain.add c (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants).run cx).run' {}
+        Chain.add c cx.failed (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants
         return r
       catch ex => cx.failed.modify (·.or (some ex)); throw ex
     let failed ← IO.mkRef cx.failed
@@ -2104,10 +2109,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
       else
         try ((runAll finish g).run cx).run {} catch ex => do try next ex catch ex => without ex
     -- from here on everything is in the environment that the kernel has checked
-    if let some c ← chain.get then
-      match ← IO.wait (← c.atomically get) with
-      | .ok env => setEnv env
-      | .error e => throw e
+    if let some c ← chain.get then setEnv (← c.wait)
     let ls ← loopStat.get
     -- a run that unrolls has none
     let used := if st.summ then ls.used.length else 0
