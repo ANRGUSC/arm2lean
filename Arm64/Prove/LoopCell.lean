@@ -100,6 +100,25 @@ def cellBounds (cells : Array Cell) (P i : Expr) : MetaM (Array Expr) := do
     return #[leE (wordNat i) (wordNat (buildLin s.atoms (p.set! 0 (p[0]! % 2 ^ n)) 64))]
   return #[leE (wordNat i) (wordNat T)]
 
+/-- Whether the code from `h` to `last` can be a loop of this shape: it stores bytes or words, and no store moves with the iterations, by an
+address that the store itself changes or by a register that the loop adds to. Known before any trial run; a loop that fills or copies memory
+is left out here. -/
+def storesInPlace (h last : Nat) : X Bool := do
+  let mut places := #[]; let mut moved := #[]
+  for k in [0:(last - h) / 4 + 1] do
+    let some i ← peek (h + 4 * k) | return false
+    match i with
+    | .str sz _ a =>
+      unless sz == .b || sz == .w do return false
+      match a with
+      | .off rn _ => places := places.push rn
+      | .reg rn rm _ _ => places := (places.push rn).push rm
+      | _ => return false
+    | .stp .. | .stlr .. | .stxr .. | .stxp .. => return false
+    | .alu _ _ _ rd rn _ => if rd == rn then moved := moved.push rd
+    | _ => pure ()
+  return !places.isEmpty && !places.any moved.contains
+
 /-- The number `c` for a bound `c - x` that is at most `c` by the facts. -/
 def constBound (b : Expr) : X (Option Nat) := do
   let (``LE.le, #[_, _, _, m]) := b.getAppFnArgs | return none
@@ -249,6 +268,7 @@ def getTrans (h1 h2 : Expr) : MetaM Expr :=
 def startCell (g : MVarId) (w : WPv) (h : Nat) : X (Option MVarId) := g.withContext do
   unless w.r.isAppOfArity ``regs 33 do return none
   let some (last, len) ← lastBranch? h | return none
+  unless ← storesInPlace h last do return none
   loopStat.modify fun s => { s with trials := s.trials + 1 }
   let some p ← planCell w h last len | return none
   let q := p.regs (listElems w.C).size
@@ -383,6 +403,7 @@ def summaryDueAny (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   unless h ≤ b && b ≤ last && w.r.isAppOfArity ``regs 33 do return false
   -- the first shape has a plan, and few iterations
   if (← get).passed.any (·.1 == b) then return false
+  unless ← storesInPlace h last do return false
   let n := (← askedCell.get).getD b 0
   if n ≥ 2 then return false
   askedCell.modify (·.insert b (n + 1))
