@@ -1756,8 +1756,6 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
     let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
     let hp' ← mkExpectedTypeHint hp (← mkAppM ``LT.lt #[iN, ← mkAppM ``HMul.hMul #[mkRawNatLit cnt, bytesE]])
     let proof := mkAppN (mkConst ``packed_le) #[imgE, kE, mkRawNatLit n, TE, hP, szE, i, mkRawNatLit cnt, mkNatLit B, boolRfl, hp', hs, hAll]
-    -- with A64SYNC the fact is a theorem of its own, to time its check
-    let proof ← if (← IO.getEnv "A64SYNC").isSome then auxThm "bound fact" fact proof else pure proof
     out := out.push (fact, ← mkExpectedTypeHint proof fact)
   return out
 
@@ -1935,8 +1933,9 @@ where
       if room == 16384 then
         let far := tableRoom img k sz.bytes
         for n in ([32768, 65536, 131072, 262144, 524288].filter (· < far)) ++ [far] do
-          -- first from the equations of the index alone: a proof whose every step the kernel checks at once. (The general search
-          -- found a proof for an index `24 * entry` that the kernel could not check in 6 GB.)
+          -- first from the bounds of the parts of the index and from its equations alone: proofs whose every step the kernel checks
+          -- at once. (For an index that is a multiple of an entry of another table the general search found a proof that the kernel
+          -- could not check within the memory limit.)
           let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
           let some hi ← (do
             if let some (u, hu) ← numberUpper iN then
@@ -1948,15 +1947,7 @@ where
             | none => pure hs
           -- the table lies in one piece of the image, so every entry is in the image
           let hk := mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl]
-          -- with A64SYNC the parts are theorems of their own, to time their checks
-          let (hi, hs', hk, pA') ← if (← IO.getEnv "A64SYNC").isSome then do
-              let hi ← auxThm "table index below the length" (← inferType hi) hi
-              let hs' ← auxThm "table index a multiple of the entry size" (← inferType hs) hs
-              let hk ← auxThm "table in the image" (← inferType hk) hk
-              let pA' ← auxThm "table address" (← inferType pA) pA
-              pure (hi, hs', hk, pA')
-            else pure (hi, hs, hk, pA)
-          return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA'), (`hi, hi), (`hs, hs'), (`hk, hk)]))
+          return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
       return none
     if let some r ← attempt then return r
     -- the index holds a value of another table: that value is at most the largest entry of its table
