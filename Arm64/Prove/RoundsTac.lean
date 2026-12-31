@@ -40,10 +40,10 @@ def nameValues (g : MVarId) (w : WPv) : X (MVarId × WPv) := do
       -- a 32-bit value keeps its width
       let v := match v.getAppFnArgs with | (``BitVec.setWidth, #[_, _, u]) => if (wordLit? u).isNone then u else v | _ => v
       if v.isFVar || onlyMoved v || v.hasAnyFVar bases.contains || nearWord v then none else some v
-    let some v := vals.foldl (init := none) fun (m : Option Expr) v => match m with
+    let v? := vals.foldl (init := none) fun (m : Option Expr) v => match m with
       | some u => if v.approxDepth < u.approxDepth then some v else m
       | none => some v
-      | break
+    let some v := v? | break
     let ty ← instantiateMVars (← g.getType)
     let g0 := g
     let (g', w') ← g0.withContext do
