@@ -535,8 +535,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
     a64Log fun _ => return s!"sizes {g.name} objects {n} depth {h.approxDepth}"
     g.withContext <| checkK s!"a path {g.name} before sharing" h
     g.withContext <| checkK s!"a path {g.name} before sharing, against the statement" (mkApp2 (mkConst ``id [0]) ty h)
-  -- with loop summaries they stay as they are: there the kernel was seen not to come back from a shared proof that it checks in 2 seconds otherwise
-  let (ty, h) := if st.summ then (ty, h) else ShareCommon.shareCommon' (ty, h)
+  let (ty, h) := ShareCommon.shareCommon' (ty, h)
   if (← IO.getEnv "A64K").isSome then
     let n ← h.numObjs
     a64Log fun _ => return s!"sizes {g.name} shared objects {n}"
@@ -739,7 +738,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -2057,6 +2056,7 @@ elab "a64_run" : tactic => do
       a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
       -- threads of the first run stop at their next step
       cx.failed.modify (·.or (some ex))
+      withSummaries.set true
       saved.restore
       let cx ← unsafe mkCx imgE
       ((runAll finish g).run cx).run { summ := true }

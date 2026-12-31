@@ -534,8 +534,11 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
     out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
   return out
 
+/-- Whether the run with loop summaries is on. Also the tactics that a run starts at the end of a path look at it. -/
+initialize withSummaries : IO.Ref Bool ← IO.mkRef false
+
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
-def omegaProve (p : Expr) : Y (Option Expr) := do
+def omegaProveIn (p : Expr) : Y (Option Expr) := do
   modifyThe ES fun s => { s with omegas := s.omegas + 1 }
   -- debugging: a call that never comes back is the last line
   if (← IO.getEnv "A64OMEGA").isSome then a64Log fun _ => return s!"{← IO.monoMsNow} omega? {((toString (← ppExpr p)).replace "\n" " ").take 220}"
@@ -800,6 +803,15 @@ where
       saved.restore
       return none
     tryCatchRuntimeEx body handler
+
+/-- `omegaProveIn`. With loop summaries, a long proof becomes a lemma of its own. Such proofs share many of their parts, and the kernel, when it
+meets two copies of one, compares them part by part along every way through them: it was seen not to come back. -/
+def omegaProve (p : Expr) : Y (Option Expr) := do
+  let some h ← omegaProveIn p | return none
+  unless ← withSummaries.get do return some h
+  let h ← instantiateMVars h; let ty ← instantiateMVars p
+  if h.approxDepth < 12 || h.hasMVar || ty.hasMVar then return some h
+  return some (← mkAuxTheorem ty h (zetaDelta := true))
 
 /-- Projection of the flags of a logical instruction. -/
 def flagProj (n : Name) (f : Expr) : Option Expr :=
