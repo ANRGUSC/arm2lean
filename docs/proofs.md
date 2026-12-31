@@ -29,6 +29,10 @@ compares it with the section headers and the load segments, and no hand takes pa
 - What the theorem covers: a call in a state where the image's writable memory is as the ELF sets it. It says nothing about other start
   states. Nothing shows that a caller is in such a state, and a function that changes this memory (a counter, an allocator) leaves the
   premise false for its next call.
+- Cost of the side condition in the kernel: zeros are compared by their bounds, stored bytes block by block where a reached range starts a
+  whole number of 1024-byte blocks into its section (64 KB of nonzero bytes: 0.6 s for the whole file on a hosted runner), and one by one
+  otherwise (60 KB: 22 s and 3.3 GB). The step runs in the 15 s that the tool keeps back, so a function that reaches tens of kilobytes of
+  initialised data from the middle of a section stays `conditional`, with `start` = "time limit".
 - Anything else stays `conditional` and is never counted. The row says why in `not_start_data` and `start`: a reached range holds bytes
   outside the writable sections (padding between two sections that the importer joined into one range), no input was shown to fit, the
   ELF has no usable list (a thread-local, unloaded or overlapping writable section), or the small theorems ran out of time.
