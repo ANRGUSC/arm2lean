@@ -5,7 +5,7 @@
 Runs the tool's own proof step for each claim with the step log switched on and prints ONLY numbers and general causes:
 times, counts of paths, kinds of loop decisions and kinds of open goals (which library functions occur in them, never a term,
 a name of the function's own definitions, a contract text, an input or an address). Never scorecard evidence."""
-import collections, os, pathlib, re, sys, tempfile
+import collections, os, pathlib, re, sys, tempfile, threading, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'tools/cohort')]
@@ -89,7 +89,7 @@ def read_log(path):
 
 def report(claim, recs):
     t0 = t = None
-    heads, ends, opens, steps, admitted, fin = {}, [], [], 0, [], []
+    heads, ends, opens, steps, admitted, fin, om = {}, [], [], 0, [], [], []
     loops, plans, restarts, splits = collections.Counter(), [], [], 0
     name = lambda h: heads.setdefault(h, f'loop {len(heads) + 1}')
     for r in recs:
@@ -109,6 +109,8 @@ def report(claim, recs):
             fin.append(int(m.group(1)))
         elif head.startswith('admitted: '):
             admitted.append((now, ('step: ' if head.startswith('admitted: step') else '') + general(' '.join(r)[:600])))
+        elif (m := re.match(r'^omega (\d+) ms', head)):
+            om.append(int(m.group(1)))
         elif head.startswith('split on'):
             splits += 1
         elif (m := re.match(r'^loop (\d+): (.*)', head)):
@@ -138,6 +140,8 @@ def report(claim, recs):
             says(f'  {h}: {len(v)} trial plans, {sum(v) / 1000:.1f} s together, longest {max(v) / 1000:.1f} s')
     for now, what, why in restarts:
         says(f'  restart at {now} s: {what}, since: {why}')
+    if om:
+        says(f'  slow linear arithmetic calls logged: {len(om)}, {sum(om) / 1000:.1f} s together, longest {max(om) / 1000:.1f} s')
     if fin:
         says(f'  contract goals closed: {len(fin)}, {sum(fin) / 1000:.1f} s together, longest {max(fin) / 1000:.1f} s, median {sorted(fin)[len(fin) // 2] / 1000:.1f} s')
     for k, n in collections.Counter(k for _, k in admitted).most_common():
@@ -162,10 +166,29 @@ def main():
     except core.Unprepared as e:
         says(fid, 'unprepared:', e.cause)
         return 1
+    tactic = os.environ.get('TACTIC', 'prove_contract')
     for claim in claims:
         log = out / f'{claim}.steps'
         os.environ['A64LOG'] = str(log)
-        o, s, peak, why = core.compile_module(out, f'{mod}_{claim}', core.theorem(mod, con, f'{fid}.contract', 'meets', claim), secs)
+        seen, stop = [], threading.Event()
+
+        def watch():
+            t0 = time.time()
+            while not stop.wait(1):
+                mb = 0
+                for d in os.listdir('/proc'):
+                    if d.isdigit():
+                        try:
+                            if pathlib.Path('/proc', d, 'comm').read_text().strip() == 'lean':
+                                mb += core.resident(int(d)) // 1024
+                        except OSError:
+                            pass
+                seen.append((round(time.time() - t0), mb))
+        w = threading.Thread(target=watch)
+        w.start()
+        o, s, peak, why = core.compile_module(out, f'{mod}_{claim}', core.theorem(mod, con, f'{fid}.contract', 'meets', claim, tactic), secs)
+        stop.set(); w.join()
+        says('  memory of lean in MB every 10 s: ' + ' '.join(str(mb) for t, mb in seen if t % 10 == 0))
         m = re.search(r'loops: (\d+) summaries, (\d+) trial runs, at most (\d+) open', o)
         says(f'{fid} {claim}: {"proved (not judged)" if why is None else why + " / " + core.cause(o)}, {s} s, {peak} MB' +
              (f', loops message: {m.group(1)} summaries, {m.group(2)} trial runs, {m.group(3)} open conditions' if m else ''))

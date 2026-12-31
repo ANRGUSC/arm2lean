@@ -1,5 +1,6 @@
 import Arm64.Prove.Elems
 import Arm64.Prove.LoopTac
+import Arm64.Prove.LoopLater
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
 /-! The tactic `prove_contract` for goals `MeetsContract image signature contract`. -/
@@ -511,7 +512,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   act g
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
-  if h.hasMVar || (h.hasSorry && (← IO.getEnv "A64ADMIT").isNone) then throwError "open goals"
+  if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
   let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
@@ -522,7 +523,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
-  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead }
+  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
   g.assign h
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
@@ -591,6 +592,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | .none => pure ()
     else if let (some _, some a) := ((← get).due, wordLit? w.pc) then
       if ← summaryDue g w a then throwError "a loop with a summary"
+    -- after a loop with a summary that was unrolled, a later one turns again and again (`LoopLater.lean`)
+    if let some a := wordLit? w.pc then
+      if ← laterDue g w a then throwError "a loop with a summary, after one that was unrolled"
     -- the lemma about the instruction must outlive a failed step
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
@@ -624,11 +628,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
                       return
           | none =>
-            let some new ← splitFor g (.vars (← g.withContext exponents))
-              | if (← IO.getEnv "A64ADMIT").isSome then
-                  a64Log fun _ => return s!"admitted: step: {← msg.toString}"
-                  g.admit; return
-                else throwError "at {w.pc}: {msg}\n{← ppGoal g}"
+            let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
             pure new
     if new.size != 1 then
       if let some a := wordLit? w.pc then
@@ -649,7 +649,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}
+  codeCache.set {}; loopStat.set {}; asked.set {}; resetLater
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -1916,7 +1916,20 @@ elab "a64_step" : tactic => do
 /-- An error is an error, not a `sorry`. -/
 elab "a64_last" : tactic => withoutRecover do evalTactic (← `(tactic| (a64_post <;> a64_solve)))
 
-elab "a64_run" : tactic => do
+/-- What `a64_run` does about loop summaries. -/
+inductive RunMode where
+  /-- unroll first, summaries if that fails -/
+  | all
+  /-- as `all`, but in the claim for any start data a failed first run that has read start data is the end: see `startNote` -/
+  | early
+  /-- summaries from the start -/
+  | summaries
+  deriving BEq
+
+/-- The end of the message of `prove_contract_early` when it has put off the run with summaries. `tools/prove` reads it. -/
+def startNote : String := "start data was read as unknown bytes: the run with loop summaries is left to a later attempt"
+
+def a64Run (mode : RunMode) : TacticM Unit := do
   let g ← getMainGoal
   let some w := wp? (noMData (← instantiateMVars (← g.getType))) | throwError "not a WP goal"
   g.withContext do
@@ -1938,8 +1951,7 @@ elab "a64_run" : tactic => do
       unless gs.isEmpty do throwError "open goals"
      for g in gs do
       let saved ← Meta.saveState
-      let tf ← IO.monoMsNow
-      try (do last g; a64Log fun _ => return s!"finish {(← IO.monoMsNow) - tf} ms") catch ex =>
+      try last g catch ex =>
         -- the contract may read a region as a whole: then its length has to be a number
         let failed ← Meta.saveState
         saved.restore
@@ -1947,31 +1959,51 @@ elab "a64_run" : tactic => do
         let more ← if xs.isEmpty then pure none else splitFor g (.vars xs)
         match more with
         | some gs => for g in gs do last g
-        | none =>
-          -- EXPERIMENT ONLY (branch a64-d34-exp): go on past an open goal, to count them
-          if (← IO.getEnv "A64ADMIT").isSome then
-            saved.restore
-            a64Log fun _ => return s!"admitted: {← ex.toMessageData.toString}"
-            g.admit
-          else do failed.restore; throw ex
+        | none => failed.restore; throw ex
     let saved ← Meta.saveState
-    let (_, st) ← try ((runAll finish g).run cx).run { summ := (← IO.getEnv "A64SUMM").isSome } catch ex => do
+    let anyData := ((← getLCtx).findFromUserName? `fD).isSome
+    let again ← IO.mkRef (none : Option Nat)
+    let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
+     try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
+      -- The claim for any start data, and the run has read such data: whatever it read is in the way of most paths, with summaries
+      -- or without. The caller tries the claim with the start data of the image first, and this claim with summaries after that.
+      if mode == .early && anyData && (← startRead.get) then
+        throwError "{ex.toMessageData}\n{startNote}"
       a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
       -- threads of the first run stop at their next step
       cx.failed.modify (·.or (some ex))
       saved.restore
+      again.set (some ((← IO.monoMsNow) - t0))
       let cx ← unsafe mkCx imgE
-      ((runAll finish g).run cx).run { summ := true }
+      try ((runAll finish g).run cx).run { summ := true } catch ex => do
+        -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
+        unless ← laterFired.get do throw ex
+        a64Log fun _ => return s!"without loop summaries and without the rule for later loops, since: {← ex.toMessageData.toString}"
+        cx.failed.modify (·.or (some ex))
+        saved.restore
+        let cx ← unsafe mkCx imgE
+        ((runAll finish g).run cx).run { noLater := true }
     let ls ← loopStat.get
     logInfo m!"loops: {ls.used.length} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
+    -- for a caller that wants to know how long the same run would take for another claim
+    if let some ms ← again.get then logInfo m!"the run with loop summaries started after {ms} ms"
     let t1 ← IO.monoMsNow
     if (← IO.getEnv "A64STAT").isSome then
       IO.eprintln s!"steps {st.steps} splits {st.paths} omega {st.omegas} ms {t1 - t0}"
     replaceMainGoal []
 
+elab "a64_run" : tactic => a64Run .all
+elab "a64_run_early" : tactic => a64Run .early
+elab "a64_run_summaries" : tactic => a64Run .summaries
+
 /-- Proof of `MeetsContract image signature contract`, or of `MeetsContractAnyData ..`, without any input of its own. -/
 macro "prove_contract" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run))
+/-- `prove_contract` for a caller that will try the claim with the start data of the image next: for `MeetsContractAnyData`, a first run
+that has read start data and failed is not followed by the run with loop summaries. The message then ends with `startNote`. -/
+macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_early))
+/-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/
+macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_pre; a64_run_summaries))
 
 end Arm64.Prove
