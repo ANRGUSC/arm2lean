@@ -554,6 +554,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
     | none => for c in h.getUsedConstants do adopt envs c
     g.assign h
 
+mutual
 /-- Run all paths, and `finish` each goal at the return address. After a split, each path is a theorem of its own. -/
 partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   if (← get).steps > (← read).maxSteps then throwError "step limit"
@@ -577,9 +578,14 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
                         return
         modify fun s => { s with unroll := s.unroll.filter fun (h, e) => isIn h e }
         if let some a := a? then
-          if let some g ← startLoop g w a then
+          match ← startLoop g w a with
+          | .summary g =>
             modify fun s => { s with atHead := true }
             return ← runAll finish g
+          | .split xs =>
+            if let some new ← splitFor g (.vars xs) then return ← allPaths finish new
+            if let some e ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
+          | .none => pure ()
     -- the lemma about the instruction must outlive a failed step
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
@@ -615,12 +621,16 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | none =>
             let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
             pure new
-    if let #[g] := new then runAll finish g
-    else
-      -- the processor has a second core
-      let joins ← new.pop.mapM fun g => forked g (runAll finish)
-      if let some g := new.back? then isolated g (runAll finish)
-      for j in joins do j
+    allPaths finish new
+
+partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
+  if let #[g] := new then runAll finish g
+  else
+    -- the processor has a second core
+    let joins ← new.pop.mapM fun g => forked g (runAll finish)
+    if let some g := new.back? then isolated g (runAll finish)
+    for j in joins do j
+end
 
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do

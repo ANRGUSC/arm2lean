@@ -240,14 +240,28 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
     return some (#[prev, leE (num w x) (num w y)] ++ whole)
   | _ => return none
 
-/-- Find a plan by trial runs. The state is as before afterwards. -/
-def planLoop (w : WPv) (h last : Nat) : X (Option Plan) := do
+/-- Words that a value is shifted by, in these values. -/
+def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
+  let mut out := #[]
+  let mut todo := es; let mut n := 0
+  while !todo.isEmpty && n < 2000 do
+    let e := todo.back!; todo := todo.pop; n := n + 1
+    if let .app .. := e then
+      if e.isAppOfArity ``HShiftLeft.hShiftLeft 6 && !e.hasLooseBVars then
+        for x in ← smallVars e.appArg! do unless out.contains x do out := out.push x
+      todo := todo ++ e.getAppArgs
+  return out
+
+/-- Find a plan by trial runs. The state is as before afterwards. If there is no plan because a side condition was not shown: the words
+that the registers of the loop are shifted by. A bound on a power of two is known once its exponent is. -/
+def planLoop (w : WPv) (h last : Nat) : X (Option Plan × Array Expr) := do
   let lctx ← getLCtx
   let outer (e : Expr) (ok : Array Expr := #[]) : Bool := !e.hasMVar && !e.hasAnyFVar fun f => !lctx.contains f && !ok.contains (.fvar f)
   let goal (w : WPv) : X MVarId := return (← mkFreshExprSyntheticOpaqueMVar w.expr).mvarId!
   let saved ← Meta.saveState; let st ← get
   let probing (b : Bool) : X Unit := modify fun s => { s with probing := b, asked := {} }
   let cs := listElems w.C
+  let moving ← IO.mkRef (#[] : Array Expr)
   let act : X (Option Plan) := do
     -- 1. what changes
     probing true
@@ -272,6 +286,7 @@ def planLoop (w : WPv) (h last : Nat) : X (Option Plan) := do
           throwError "stores differ"
       plan.set (some { steps, stores, vals := stores.map fun _ => none, invs := #[] })
     let some p0 ← plan.get | return none
+    moving.set <| (w.r.getAppArgs.zip p0.steps).filterMap fun (x, d) => if d == some { width := 64, by_ := 0 } then none else some x
     let decided := out == 0 || (← conds.get) == 0
     let mut p := p0
     /- registers and stores of an arrival at the head against the plan; `sure`: the invariants are known, so everything must be shown -/
@@ -363,14 +378,15 @@ def planLoop (w : WPv) (h last : Nat) : X (Option Plan) := do
       invs := invs.filter (!b.contains ·)
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
+  let wanted := (← get).want.isSome
   saved.restore; set st
   match r with
   | .ok p =>
     if let some p := p then
       a64Log fun _ => return s!"loop {h}: steps {repr p.steps} invariants {← p.invs.mapM fun e => return toString (← ppExpr e)}"
-    return p
+    return (p, #[])
   | .error m => a64Log fun _ => return s!"loop {h}: no summary: {m}"
-                return none
+                return (none, ← if wanted then shiftWords (← moving.get) else pure #[])
 
 /-- `Same` for contents that agree one by one, `hs` proves `∀ j, a.get j = b.get j`. -/
 def sameList (as bs hs : List Expr) : MetaM Expr := do
@@ -401,12 +417,23 @@ def regsEq (r r' : Expr) : Y Expr := do
 def convE (w : WPv) (r' C' hr hC h : Expr) : MetaM Expr :=
   mkNamed ``WP.conv [(`E, w.E), (`G, w.G), (`r, w.r), (`r', r'), (`pc, w.pc), (`f, w.f), (`C, w.C), (`C', C'), (`Q, w.Q), (`hr, hr), (`hC, hC), (`h, h)]
 
-/-- Summarise the loop at the head of which the goal is, if there is one. The new goal is any iteration of it. -/
-def startLoop (g : MVarId) (w : WPv) (h : Nat) : X (Option MVarId) := g.withContext do
-  unless w.r.isAppOfArity ``regs 33 do return none
-  let some last ← lastBranch? h | return none
-  if (← get).unroll.contains (h, last) then return none
-  let some p ← planLoop w h last | modify fun s => { s with unroll := (h, last) :: s.unroll }; return none
+/-- What to do at the head of a loop. -/
+inductive Head where
+  /-- the new goal is any iteration -/
+  | summary (g : MVarId)
+  /-- these words must be known first -/
+  | split (xs : Array Expr)
+  | none
+
+/-- Summarise the loop at the head of which the goal is, if there is one. -/
+def startLoop (g : MVarId) (w : WPv) (h : Nat) : X Head := g.withContext do
+  unless w.r.isAppOfArity ``regs 33 do return .none
+  let some last ← lastBranch? h | return .none
+  if (← get).unroll.contains (h, last) then return .none
+  let (p?, xs) ← planLoop w h last
+  let some p := p? | do
+    unless xs.isEmpty do return .split xs
+    modify fun s => { s with unroll := (h, last) :: s.unroll }; return .none
   let cs := listElems w.C
   let act : Y MVarId := do
     let S ← p.inside w true fun i fl ts w1 => do
@@ -445,7 +472,7 @@ def startLoop (g : MVarId) (w : WPv) (h : Nat) : X (Option MVarId) := g.withCont
   let mut names := [`i, `again, `fl] ++ (p.names.map (·.1)).toList ++ p.invs.toList.map fun _ => `hinv
   let (_, g) ← m.introN names.length names
   loopUsed.set true
-  return some g
+  return .summary g
 where
   instantiateForall' (e : Expr) (xs : Array Expr) (n : Nat) : MetaM Expr := do
     let mut e ← instantiateForall e xs
