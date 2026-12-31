@@ -78,6 +78,14 @@ posts('wrong_kind', z[:i] + [(z[i][0], (z[i][1] + 1) % 7 if (z[i][1] + 1) % 7 no
 posts('wrong_sign', z, 'if v.toInt < 5000 then paint v.toNat else 9')      # below zero: the last band, not 9
 posts('wrong_end', z, 'if v.toNat < 5001 then paint v.toNat else 9')       # metre 5000
 
+# 8. longer lists, not in order: a second coat over all (long_all), over the far part (long_coat), and a list whose second coat is a step of its own (long_twice)
+for n in (600, 1200, 1900, 3500):
+    q = runs(n, 60000)
+    d = f'def bands : List (Nat × Nat) := {lst(q + [(0, 5)])}\n{FOLD}'
+    case(f'long_all_{n}', H + f'uint32_t long_all_{n}(uint32_t m) {{ return 5; }}', d, 'paint x.toNat', 'x.toNat < 2 ^ 32')
+    case(f'long_cond_{n}', H + f'uint32_t long_cond_{n}(uint32_t m) {{ return 5; }}', d, '(if paint x.toNat = 5 then 5 else 6)', 'x.toNat < 2 ^ 32')
+    case(f'long_coat_{n}', H + arr('tone', 'uint8_t', [at(q, x) for x in range(4000)]) + f'uint32_t long_coat_{n}(uint32_t m) {{ return m < 4000 ? tone[m] : 5; }}',
+         f'def bands : List (Nat × Nat) := {lst(q + [(4000, 5)])}\n{FOLD}', 'paint x.toNat', 'x.toNat < 2 ^ 32')
 tag, names = sys.argv[1], sys.argv[2:] or list(C)
 res = open(pathlib.Path(os.environ.get('ADHOC_OUT', O)) / f'{tag}.txt', 'a')
 for n in names:
