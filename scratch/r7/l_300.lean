@@ -1,5 +1,6 @@
 import CC2Lean
 open CC2Lean
+set_option maxRecDepth 100000
 namespace l_300
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [p] => decide (300 ≤ p.length)

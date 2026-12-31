@@ -1,5 +1,6 @@
 import CC2Lean
 open CC2Lean
+set_option maxRecDepth 100000
 namespace l_pages
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [k, _], [p] => decide (k.toNat ≤ 3) && decide (512 * 2 ^ k.toNat ≤ p.length)
