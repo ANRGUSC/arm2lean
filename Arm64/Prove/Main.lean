@@ -601,19 +601,20 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
     let nst := (← get).steps; a64Log fun _ => return s!"{← IO.monoMsNow} pc {(wordLit? w.pc).getD 0} steps {nst}"
-    modify fun s => { s with want := none, fresh := #[], loops := true }
+    modify fun s => { s with want := none, fresh := #[], loops := true, tabOpen := none }
     let res : Except MessageData (Option (Array MVarId)) ← (try return .ok (← stepWP g w) catch ex => return .error ex.toMessageData)
     modify fun s => { s with loops := false }
+    let withFresh (new : Array MVarId) : X (Array MVarId) := do
+      let fresh := (← get).fresh
+      let mut new' := #[]
+      for g in new do
+        match fresh.find? (·.1 == g) with
+        | none => new' := new'.push g
+        | some (_, h) => if let some g ← absorb g h then new' := new'.push g
+      return new'
     let new ← match res with
       | .ok none => finish g; return
-      | .ok (some new) =>
-        let fresh := (← get).fresh
-        let mut new' := #[]
-        for g in new do
-          match fresh.find? (·.1 == g) with
-          | none => new' := new'.push g
-          | some (_, h) => if let some g ← absorb g h then new' := new'.push g
-        pure new'
+      | .ok (some new) => withFresh new
       | .error msg =>
         let st ← get
         saved.restore
@@ -630,8 +631,17 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
                       return
           | none =>
-            let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
-            pure new
+            if let some new ← splitFor g (.vars (← g.withContext exponents)) then pure new else
+              -- a load from a table at an index without a bound, and nothing to split: once more with the rules for long tables
+              let again ← if st.tabOpen.isNone then pure none else do
+                modify fun s => { s with want := none, fresh := #[], loops := true, tabLong := true }
+                let r ← (try stepWP g w catch _ => pure none)
+                modify fun s => { s with loops := false, tabLong := false }
+                pure r
+              let some new := again | do
+                saved.restore
+                throwError "at {w.pc}: {msg}\n{← ppGoal g}"
+              withFresh new
     if new.size != 1 then
       if let some a := wordLit? w.pc then
         let n := (← get).opens.getD a 0 + 1
