@@ -384,9 +384,9 @@ def refuteFacts (full : Bool := true) : Y (Option Expr) := do
     let h? ← omegaProve (mkConst ``False)
     if let some h := h? then
       if (← IO.getEnv "A64K").isSome then
-        let facts ← (← getLCtx).decls.toList.reduceOption.filterMapM fun d => do
+        let used ← (← getLCtx).decls.toList.reduceOption.filterMapM fun d => do
           return if d.isImplementationDetail || !(h.containsFVar d.fvarId) || !(← isProp d.type) then none else some (toString (← ppExpr d.type))
-        checkK s!"contradiction by arithmetic from {facts}" h
+        checkK s!"contradiction by arithmetic from {used}" h
     return h?
   else return none
 
