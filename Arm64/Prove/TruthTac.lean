@@ -634,7 +634,19 @@ partial def nodeFacts (st : TSt) (root : Nat) : MetaM (Array Expr) := do
           let rhs ← mkAppM ``HMod.hMod #[ce 0, mkNatLit (2 ^ k)]
           out := out.push (mkExpectedPropHint (mkApp2 (mkConst ``Nat.and_two_pow_sub_one_eq_mod) (ce 0) (mkNatLit k)) (← mkEq n.e rhs))
       todo := todo ++ n.args
-    | _ => todo := todo ++ n.args
+    | _ =>
+      -- a factor or a summand that is a number, but not written as one: linear arithmetic needs the number
+      if (n.k matches .add | .mul | .sub) && n.args.size == 2 then
+        let args := n.e.getAppArgs
+        if args.size == 6 then
+          let litOf (j : Nat) : Option Nat := match st.nodes[n.args[j]!]!.k with | .lit k => some k | _ => none
+          let plain (x : Expr) : Bool := (x.nat? <|> x.rawNatLit?).isSome
+          let a' := match litOf 0 with | some k => if plain args[4]! then args[4]! else mkNatLit k | none => args[4]!
+          let b' := match litOf 1 with | some k => if plain args[5]! then args[5]! else mkNatLit k | none => args[5]!
+          if a' != args[4]! || b' != args[5]! then
+            let e' := mkAppN n.e.getAppFn (((args.extract 0 4).push a').push b')
+            out := out.push (mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e e'))
+      todo := todo ++ n.args
   return out
 
 /-- Bit planes of the values: plane `b` has bit `j` set when bit `b` of `vs[j]` is set. -/
@@ -919,6 +931,31 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
         saved.restore
         a64Log fun _ => return s!"tt: block rule not used: {← ex.toMessageData.toString}"
   return out
+
+/-- A fact about the number `t`, by linear arithmetic over what `t` is made of and the facts of the context about words and
+numbers, and nothing else: each step of the proof is an equation that is in the term. -/
+def numberFact (t goal : Expr) : MetaM (Option Expr) := do
+  let hyps := (← getLCtx).foldl (init := #[]) fun (a : Array Expr) d => if d.isImplementationDetail then a else a.push d.toExpr
+  let hyps ← hyps.filterM fun h => do isProp (← inferType h)
+  let saved ← saveState
+  try
+    let (root, st) ← (rNat t).run { limit := 4096 }
+    let mut facts ← nodeFacts st root
+    for at_ in st.atoms do facts := facts.push at_.h
+    for h in hyps do
+      if let some (_, _, _, prf) ← wordFact h then
+        facts := facts.push prf
+        continue
+      let ty ← instantiateMVars (← inferType h)
+      let body := (ty.not?).getD ty
+      if body.isAppOf ``LE.le || body.isAppOf ``LT.lt || body.isAppOf ``Eq then
+        let args := body.getAppArgs
+        if args.size ≥ 2 then
+          if (← whnfR (← inferType args[args.size - 2]!)).isConstOf ``Nat then facts := facts.push h
+    omegaFacts facts goal
+  catch _ =>
+    saved.restore
+    return none
 
 /-! ### Conditions that bounds decide
 

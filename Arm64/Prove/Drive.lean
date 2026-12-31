@@ -1935,7 +1935,14 @@ where
       if room == 16384 then
         let far := tableRoom img k sz.bytes
         for n in ([32768, 65536, 131072, 262144, 524288].filter (· < far)) ++ [far] do
-          let some hi ← omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n]) | continue
+          -- first from the equations of the index alone: a proof whose every step the kernel checks at once. (The general search
+          -- found a proof for an index `24 * entry` that the kernel could not check in 6 GB.)
+          let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
+          let some hi ← (do if let some h ← numberFact iN ltE then pure (some h) else omegaProve ltE : Y (Option Expr)) | continue
+          let hs ← if sz.bytes == 1 then pure hs else do
+            match ← numberFact iN (← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)) with
+            | some h => pure h
+            | none => pure hs
           -- the table lies in one piece of the image, so every entry is in the image
           let hk := mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl]
           -- with A64SYNC the parts are theorems of their own, to time their checks
