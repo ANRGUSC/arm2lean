@@ -2026,7 +2026,8 @@ partial def decidedCases (P : Expr) (hyps : Array Expr) (k : Expr → MetaM (Opt
     let found ← IO.mkRef (none : Option (Expr × Expr × Expr × Expr))
     let cx : BCx := { hyps, cache := ← IO.mkRef {}, fuel := ← IO.mkRef 2000 }
     let stop (e : Expr) : MetaM Bool := do
-      if (← whnfR (← inferType e)).isConstOf ``Nat then return true
+      -- a number, but not the input itself: a function of the input is unfolded to see its cases
+      if (← whnfR (← inferType e)).isConstOf ``Nat then return !(e.isAppOf ``BitVec.toNat || e.isAppOf ``Int.toNat)
       let_expr ite α c inst x y := e | return false
       if (← found.get).isSome then return true
       match ← bProp cx c with
