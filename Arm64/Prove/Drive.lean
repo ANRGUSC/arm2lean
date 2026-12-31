@@ -501,6 +501,17 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
   let mut out := []
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
+    -- the first byte equal to byte `j` is at `j` or before it: so a fact says it whose equation has replaced the byte
+    if let some t := d.type.find? fun (t : Expr) => match t.getAppFnArgs with
+        | (``List.idxOf, #[_, _, c, l]) => c.isAppOfArity ``List.getD 4 && c.getArg! 1 == l && !t.hasLooseBVars
+        | _ => false then
+      let c := t.getArg! 2; let l := t.getArg! 3; let j := c.getArg! 2
+      if (natLit? j).isNone && c.appArg!.isAppOf ``BitVec.ofNat then
+        let h := mkAppN (mkConst ``idxOf_le) #[l, c, j, ← mkEqRefl c]
+        let (cx, procs) ← natSimp
+        let (r, _) ← simp (mkOr (leE (← mkAppM ``List.length #[l]) j) (leE t j)) cx procs
+        let h ← match r.proof? with | some p => mkEqMP p h | none => pure h
+        out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
     let p := d.type.not?.getD d.type
     if let (none, some (l, c)) := (d.type.not?, idxOf?.member? d.type) then
       if (← inferType c).isAppOf ``BitVec then
