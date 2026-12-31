@@ -4,6 +4,9 @@
 if [ "$1" = tests ]; then
   python3 -m unittest tests.test_prove -v > "$ADHOC_OUT/tests.txt" 2>&1; echo "tests exit $?"; tail -5 "$ADHOC_OUT/tests.txt"; exit 0
 fi
+if [ "$1" = lean ]; then
+  lake env lean "$2" > "$ADHOC_OUT/lean.txt" 2>&1; echo "lean exit $?"; grep -c error "$ADHOC_OUT/lean.txt"; exit 0
+fi
 for n in "$@"; do
   A64SYNC=1 A64LOG=/tmp/$n.log python3 -m tools.prove --elf examples/functions/elf/$n.elf --signature examples/functions/contracts/$n.json \
     --contract examples/functions/contracts/$n.lean --name $n.contract --out /tmp/adhoc-$n > /tmp/$n.out 2>&1
