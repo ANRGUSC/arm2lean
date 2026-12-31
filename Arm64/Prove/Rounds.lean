@@ -163,14 +163,11 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
   let saved ← saveState
   let r ← tryCatchRuntimeEx (withLCtx {} {} do
       let m ← mkFreshExprSyntheticOpaqueMVar stmt
-      let (hs, g) ← m.mvarId!.intros
-      let mut g := g
-      for h in hs do
-        g ← g.withContext do
-          unless (← getLCtx).contains h do return g
-          let ty ← h.getType
-          unless ty.isAppOfArity ``Held 1 do return g
-          subst (← g.changeLocalDecl h ty.appArg!) h
+      let mut g := (← m.mvarId!.intros).2
+      for _ in hyps do
+        let some (x, v, h) := (← g.withContext names)[0]? | break
+        let (e, g') ← (← g.assert `e (← g.withContext <| mkEq x v) (mkApp2 (mkConst ``Held.out) (← g.withContext <| mkEq x v) h)).intro1P
+        g ← subst g' e
       let h? ← g.withContext <| Core.withCurrHeartbeats <| withTheReader Core.Context ({ · with maxHeartbeats := 400000000 }) do
         cx.prove (← instantiateMVars (← g.getType))
       let some h := h? | return none
