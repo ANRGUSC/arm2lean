@@ -117,7 +117,7 @@ def recursive (defs : Array Name) : MetaM Bool := do
 /-- The simp set for contracts, without rules that open words. -/
 def roundSimp (ids : Array Ident) : X (Simp.Context × Simp.SimprocsArray) := do
   if let some c := (← get).ctxs[`rounds]? then return c
-  let t ← `(tactic| simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le])
+  let t ← `(tactic| simp [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, CC2Lean.slice, CC2Lean.le])
   let r ← IO.mkRef none
   let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``True)
   discard <| (Elab.Tactic.run m.mvarId! do
@@ -139,7 +139,7 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
     if ← isProp ty then
       -- also what the names stand for: a contract may take apart what the code has computed at once
       unless ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isAppOf ``Held && !ty.appArg!.isAppOf ``Eq || ty.isForall && !ty.isArrow do from_ := from_.push ty
-    else if let some n ← Rounds.width? d.toExpr then if n ≥ 32 then own := own.push d.toExpr
+    else if let some n ← Rounds.width? d.toExpr then if 32 ≤ n && n ≤ 64 then own := own.push d.toExpr
   -- values of the image are read at indexes; the reads themselves are no numbers of a contract
   let words ← Rounds.wordsIn from_ fun t => t.isAppOfArity ``Mem.read 3 && !t.appArg!.isApp
   let words := words.filter fun t => (t.find? (·.isAppOf ``Mem.read)).isNone

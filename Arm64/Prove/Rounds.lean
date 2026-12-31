@@ -253,7 +253,7 @@ def evaluate (cx : Walk) (e : Expr) : MetaM (Simp.Result × Array Expr) := do
   let (r, _) ← Simp.main e cx.simp (methods := { base with pre, post })
   return (r, ← used.get)
 
-/-- The words inside a term, the larger ones first: 32 bits or more, no literals. `skip`: parts that are not looked at. -/
+/-- The words inside a term, the larger ones first: 32 to 64 bits, no literals. A wider product is only on the way to its two halves. `skip`: parts that are not looked at. -/
 def wordsIn (es : Array Expr) (skip : Expr → Bool) (max : Nat := 300) : MetaM (Array Expr) := do
   let mut seen : Std.HashSet Expr := {}
   let mut out := #[]
@@ -266,7 +266,7 @@ def wordsIn (es : Array Expr) (skip : Expr → Bool) (max : Nat := 300) : MetaM 
     | .app f a =>
       if skip t then continue
       if !t.hasLooseBVars && t.hasFVar && t.getAppFn.isConst then
-        if let some w := (← observing? (width? t)).join then if w ≥ 32 && out.size < max then out := out.push t
+        if let some w := (← observing? (width? t)).join then if 32 ≤ w && w ≤ 64 && out.size < max then out := out.push t
       todo := (todo.push f).push a
     | .mdata _ b => todo := todo.push b
     | .lam _ _ b _ => todo := todo.push b
