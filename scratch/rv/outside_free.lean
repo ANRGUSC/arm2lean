@@ -1,7 +1,7 @@
 import CC2Lean
 open CC2Lean
 namespace outside_free
-def f (x : Nat) : Nat := if x < 16384 then (x / 32 * 7 % 40 * 3 + x % 32) % 251 else 9
+def f (x : Nat) : Nat := if x < 16384 then x / 32 * 7 % 32 * 5 + x % 32 else 9
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [] => true
   | _, _ => false

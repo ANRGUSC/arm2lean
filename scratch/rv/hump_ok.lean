@@ -1,7 +1,7 @@
 import CC2Lean
 open CC2Lean
 namespace hump_ok
-def f (x : Nat) : Nat := if x < 8192 then x * (8191 - x) / 257 % 65521 else 65535
+def f (x : Nat) : Nat := if x < 8192 then x * (8191 - x) / 2048 else 65535
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [] => true
   | _, _ => false

@@ -1,12 +1,15 @@
 hump_ok hump proved
 hump_bad hump open
 past_all past open
+past_in past_in proved
 past_free past open
 spn_ok spn proved
 spn_one spn open
 spn_last spn open
 spn_edge spn open
 outside_free outside open
+inside_ok inside proved
+near_bad near open
 writable writable open
 twoword twoword any
 bent bent any
