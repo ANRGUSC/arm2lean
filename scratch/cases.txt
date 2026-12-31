@@ -14,3 +14,9 @@ m_end_bad m_end refused
 m_end_ok m_end proved
 w_other_bad w_other refused
 w_hit_bad w_hit refused
+g_few g_few proved
+g_long g_long proved
+g_long_start g_long_start proved
+e_add e_add proved
+e_mark e_mark proved
+k_open_few k_open proved

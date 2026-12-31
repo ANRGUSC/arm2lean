@@ -20,14 +20,27 @@ C = {
  'm_end_bad': ('m_end', 'r u8', 'u32', '[s], [a] => a == [255] && 235 ≤ s.toNat && s.toNat < 255', '[s], _, [a\'] => a\' == [o.ret.setWidth 8]', '[253], [[255]]', 'refused'),
  'm_end_ok': ('m_end', 'r u8', 'u32', '[s], [a] => a == [255] && (s == 253 || s == 243)', '[s], _, [a\'] => a\' == [o.ret.setWidth 8]', '[253], [[255]]', 'proved'),
  'w_other_bad': ('w_other', 'r r u8', 'u32', '[s], [a, b] => a == [255] && b == [255] && s.toNat < 255', '[s], _, _ => o.ret.toNat == 255 - s.toNat', '[250], [[255],[255]]', 'refused'),
- 'w_hit_bad': ('w_hit', 'r u32 u8', 'u32', '[k, s], [a] => a == [1,2,255,4] && k.toNat < 4 && 10 ≤ s.toNat && s.toNat < 255', '[_, s], _, _ => o.ret.toNat == 255 - s.toNat', '[0, 250], [[1,2,255,4]]', 'refused')}
+ 'w_hit_bad': ('w_hit', 'r u32 u8', 'u32', '[k, s], [a] => a == [1,2,255,4] && k.toNat < 4 && 10 ≤ s.toNat && s.toNat < 255', '[_, s], _, _ => o.ret.toNat == 255 - s.toNat', '[0, 250], [[1,2,255,4]]', 'refused'),
+ 'g_few': ('g_few', 'r r u32 u8', 'u32', '[n, s], [a, row] => a == [255] && 243 ≤ s.toNat && s.toNat < 255 && '+ROW, '[n, s], _, [a\', row\'] => a\' == [s.setWidth 8] && row\' == List.replicate n.toNat 7 && o.ret.toNat == (255 - s.toNat) ^^^ ((255 - s.toNat) / 2)', '[2, 250], [[255],[1,1]]', 'proved'),
+ 'g_long': ('g_long', 'r u8', 'u32', '[s], [a] => a == [255] && 170 ≤ s.toNat && s.toNat < 255', '[s], _, _ => o.ret.toNat == (255 - s.toNat) ^^^ ((255 - s.toNat) / 2)', '[250], [[255]]', 'proved'),
+ 'g_long_start': ('g_long_start', 'r u8', 'u32', '[s], [a] => a == [255] && 170 ≤ s.toNat && s.toNat < 255', '[s], _, _ => o.ret.toNat == (255 - s.toNat) ^^^ ((255 - s.toNat) / 2)', '[250], [[255]]', 'proved'),
+ 'e_add': ('e_add', 'u32', 'u32', '[f], [] => 0 < f.toNat && f.toNat ≤ 12', '[f], _, _ => o.ret.toNat == 5 * f.toNat', '[3], []', 'proved'),
+ 'e_mark': ('e_mark', 'r u8', 'u32', '[s], [a] => a == [255] && 170 ≤ s.toNat && s.toNat < 255', '[s], _, _ => o.ret.toNat == 5 * (255 - s.toNat)', '[250], [[255]]', 'proved'),
+ 'k_open_few': ('k_open', 'r u8', 'u32', '[s], [[a]] => 3 ≤ a.toNat && a.toNat ≤ 4 && 5 ≤ s.toNat && s.toNat ≤ 9', '[s], [[a]], [a\'] => a\' == [s.setWidth 8] && o.ret.toNat == 2 * (s.toNat - a.toNat)', '[7], [[4]]', 'proved'),
+}
+import re
+def wit(w):
+    a, b = w.split('], [', 1) if '], [' in w else (w, ']')
+    sc = json.loads('[' + a.strip('[] ') + ']'); rg = json.loads('[' + b) if b != ']' else []
+    return json.dumps({'scalars': sc, 'regions': [bytes(x).hex() for x in rg]})
 t = 1
 for _ in range(9): t = (t * 5 ^ 3) % 2**32
 X.mkdir(exist_ok=True)
-for n, (e, ps, ret, pre, post, wit, want) in C.items():
+for n, (e, ps, ret, pre, post, wit_, want) in C.items():
     sig = {'params': [k(p) for p in ps.split()]}
     sig['returns'] = ret or 'void'
     (X / f'{n}.json').write_text(json.dumps(sig))
+    (X / f'{n}.wit').write_text(wit(wit_))
     (X / f'{n}.lean').write_text(f'''import CC2Lean
 open CC2Lean
 namespace {n}
@@ -38,7 +51,7 @@ def post (i : In) (o : Out) : Bool := match i.scalars, i.regions, o.regions with
   | {post.replace('TONE', str(t))}
   | _, _, _ => false
 def contract : Contract := ⟨pre, post⟩
-theorem witness : ∃ i, contract.pre i = true := ⟨⟨{wit}⟩, by decide⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨{wit_}⟩, by decide⟩
 end {n}
 ''')
 (R / 'scratch/cases.txt').write_text(''.join(f'{n} {c[0]} {c[6]}\n' for n, c in C.items()))
