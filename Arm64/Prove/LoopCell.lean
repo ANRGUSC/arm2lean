@@ -43,12 +43,16 @@ def CellPlan.state (p : CellPlan) (w : WPv) (i : Expr) : MetaM WPv := do
   for c in p.cells do cs := cs.set! c.seg (mkApp4 (mkConst ``Mm.wr) (mkNatLit c.off) c.sz (c.val i) cs[c.seg]!)
   return { w with C := ← mkListLit (mkConst ``Mm) cs.toList }
 
+/-- Registers and memory after `i` iterations. -/
+def CellPlan.at (p : CellPlan) (w : WPv) (i : Expr) (ts : Array Expr) : MetaM WPv := do
+  (p.regs (listElems w.C).size).state (← p.state w i) i ts #[]
+
 /-- Work in the context of iteration `i`. -/
 def CellPlan.inside {α} [Inhabited α] (p : CellPlan) (w : WPv) (k : Expr → Expr → Array Expr → WPv → X α) : X α := do
   let q := p.regs (listElems w.C).size
   withLocalDeclD `i wordTy fun i => withLocalDeclD `fl (mkConst ``Flags) fun fl =>
     withLocalDeclsD (q.names.map fun (n, v) => (n, fun _ => pure (bvTy v))) fun ts => do
-      k i fl ts { (← q.state (← p.state w i) i ts #[]) with f := fl }
+      k i fl ts { (← p.at w i ts) with f := fl }
 
 /-- The last store to each place among those on top of `c0`: offset, size and value. `none`: a place that is not literal, or two places that
 overlap. -/
@@ -89,6 +93,15 @@ def cellBounds (P i : Expr) : MetaM (Array Expr) := do
   let some n ← widthOf? y | return #[]
   let some T := solveFor? (wSub (← uncut t) (upE n y)) i | return #[]
   return #[leE (wordNat i) (wordNat T)]
+
+/-- The number `c` for a bound `c - x` that is at most `c` by the facts. -/
+def constBound (b : Expr) : X (Option Nat) := do
+  let (``LE.le, #[_, _, _, m]) := b.getAppFnArgs | return none
+  let (``BitVec.toNat, #[_, T]) := m.getAppFnArgs | return none
+  let (l, s) := (parseLin T).run {}
+  let n := (polyOf l s.atoms.size 64)[0]!
+  let (some _, _) ← (omegaProve (leE m (mkNatLit n))).run #[] | return none
+  return some n
 
 /-- Find a plan by trial runs. The state is as before afterwards. -/
 def planCell (w : WPv) (h last len : Nat) : X (Option CellPlan) := do
@@ -167,10 +180,14 @@ def planCell (w : WPv) (h last len : Nat) : X (Option CellPlan) := do
     for b in ← cands.get do
       if let (some _, _) ← (omegaProve (mkApp b (wordLit 0)).headBeta).run #[] then invs := invs.push b
     if invs.isEmpty then throwError "no bound"
+    -- a number that bounds the bound: linear arithmetic needs it for sums that were cut to fewer bits
+    for b in invs do
+      if let some n ← constBound (mkApp b (wordLit 0)).headBeta then
+        invs := invs.push (← withLocalDeclD `i wordTy fun i => mkLambdaFVars #[i] (leE (wordNat i) (mkNatLit n)))
     p := { p with invs }
     let q := p
     -- the same run with the bound: all that `closeCell` will have to prove
-    discard <| q.inside w fun i _ _ w1 => do
+    discard <| q.inside w fun i _ ts w1 => do
       withLocalDeclsDND (invs.map fun b => (`hinv, (mkApp b i).headBeta)) fun _ => do
         probe h last len (← goal w1) fun w' _ => do
           let need (q : Expr) (what : String) : X Unit := do
@@ -178,14 +195,12 @@ def planCell (w : WPv) (h last len : Nat) : X (Option CellPlan) := do
           for b in invs do need (mkApp b (wAdd i (wordLit 1))).headBeta "a bound that is not kept"
           need (noWrap i) "the index may wrap"
           unless w'.E == w1.E do throwError "the exclusive monitor changes"
+          let next := (← q.at w (wAdd i (wordLit 1)) ts).r.getAppArgs
           for (x, k) in w'.r.getAppArgs.zipIdx do
             match q.steps[k]! with
             | some d =>
               -- also a register that is the count only after a cut to its low bits, which the bound makes harmless
-              let y := w1.r.getAppArgs[k]!
-              unless growth? y x (some d) == some d do
-                unless d.width == 64 do throwError "registers"
-                need (natEq (wordNat x) (wordNat (wAdd y (wordLit d.by_)))) "registers"
+              unless growth? w1.r.getAppArgs[k]! x (some d) == some d do need (natEq (wordNat x) (wordNat next[k]!)) "registers"
             | none => unless outer x #[i] do throwError "a register depends on its value before"
           for (c, c') in (listElems w1.C).zip (listElems w'.C) do
             unless (cellStores c c').isSome do throwError "stores"
