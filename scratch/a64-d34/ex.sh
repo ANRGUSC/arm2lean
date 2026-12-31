@@ -10,6 +10,7 @@ run() {
 for x in "$@"; do case $x in
   relay) run relay_bytes $E/elf/relay_bytes.elf $E/contracts/relay_bytes.json $E/contracts/relay_bytes.lean relay_bytes.contract ;;
   relay_wrong) run relay_wrong $E/elf/relay_bytes.elf $E/contracts/relay_bytes.json $S/relay_wrong.lean relay_bytes.contract ;;
+  spread) run spread $S/spread.elf $S/spread.json $S/spread.lean spread_bytes.contract ;;
   veil) run veil $F/veil.elf $S/veil.json $S/veil.lean veil.contract ;;
   veil_reset) run veil_reset $F/veil_reset.elf $S/veil.json $S/veil_reset.lean veil.contract ;;
   veil_wrong) run veil_wrong $F/veil.elf $S/veil.json $S/veil_wrong.lean veil.contract ;;

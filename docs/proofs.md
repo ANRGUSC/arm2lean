@@ -31,7 +31,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 21 example functions
+python3 examples/functions/run.py                    # all 22 example functions
 ```
 
 ## How it works
@@ -72,7 +72,7 @@ python3 examples/functions/run.py                    # all 21 example functions
    loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path. A later loop whose count is a literal on each path counts too (`LoopLater.lean`): a path that
    has unrolled a loop with a summary counts how often it comes to the head of each later loop, and when the bound of the loops before times these turns passes 64 and
    the later loop has a summary as well, the proof starts again with summaries (two copies over one length are of this kind: `relay_bytes`). If that run fails
-   and nothing else had asked for it, a third run unrolls as before this rule. All tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+   and nothing else had asked for it, a third run unrolls as before this rule (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries that it used.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.

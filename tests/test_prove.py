@@ -140,6 +140,11 @@ end veil
         self.assertNotEqual(wrong, text)
         row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, wrong, 'relay_bytes.contract')
         self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        # `spread_bytes` stores words in its second loop: the summaries are asked for in the same way, their run leaves the contract goal open
+        # as long as stored values wider than a byte are not covered there, and a third run unrolls as before the rule
+        row, out = self.run_tool(EX / 'elf/spread_bytes.elf', (EX / 'contracts/spread_bytes.json').read_text(),
+                                 (EX / 'contracts/spread_bytes.lean').read_text(), 'spread_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
 
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
