@@ -353,13 +353,13 @@ end g
         whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', texts(plain), re.S)
         self.assertEqual(check_image.check(texts(plain).replace(whole.group(0), f'-- No startData: {local}.\n'), plain), check_image.START)
 
-    def run_tool(self, elf, sig, contract, name):
+    def run_tool(self, elf, sig, contract, name, *more):
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t)
             (t / 's.json').write_text(sig)
             (t / 'c.lean').write_text(contract)
             r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
-                                '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
+                                '--name', name, '--out', t, *more], cwd=ROOT, capture_output=True, text=True)
             last = r.stdout.strip().split('\n')[-1]
             return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
 
@@ -467,7 +467,8 @@ end veil
         self.assertNotEqual(few, text)
         for contract, used in ((text, 1), (few, 0)):
             with self.subTest(used):
-                row, out = self.run_tool(EX / 'elf/dim_lamp.elf', sig, contract, 'dim_lamp.contract')
+                row, out = self.run_tool(EX / 'elf/dim_lamp.elf', sig, contract, 'dim_lamp.contract',
+                                         '--witness', '{"scalars": [250], "regions": [[1, 4, 255, 0]]}')
                 self.assertEqual(row['label'], 'unconditional', out)
                 self.assertRegex(out, rf'loops: {used} summaries')
 
