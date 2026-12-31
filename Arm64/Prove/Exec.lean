@@ -65,8 +65,6 @@ structure ES where
   summ : Bool := false
   /-- the goal is the start of an iteration that a summary asks for -/
   atHead : Bool := false
-  /-- debugging: the goal at the start of this path -/
-  root : Option MVarId := none
   /-- loops that the run is in and that are unrolled -/
   unroll : List (Nat × Nat) := []
   /-- how often each branch was open on this path, and the last branch that was -/

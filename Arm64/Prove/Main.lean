@@ -377,20 +377,8 @@ def refuteFacts (full : Bool := true) : Y (Option Expr) := do
   let small ← smallBounds
   for x in hyps.toList.reverse.take 4 do
     let t ← instantiateMVars (← inferType x)
-    if let some h ← truthProve (mkNot t) (hyps.filter (· != x)) (boundOf small) 14 true then
-      checkK s!"contradiction by a truth table with {← ppExpr t}" (mkApp h x)
-      return some (mkApp h x)
-  if full then
-    let h? ← omegaProve (mkConst ``False)
-    if let some h := h? then
-      if (← IO.getEnv "A64K").isSome then
-        let mut used : List String := []
-        for d in ← getLCtx do
-          if d.isImplementationDetail || !(h.containsFVar d.fvarId) then continue
-          if ← isProp d.type then used := toString (← ppExpr d.type) :: used
-        checkK s!"contradiction by arithmetic from {used}" h
-    return h?
-  else return none
+    if let some h ← truthProve (mkNot t) (hyps.filter (· != x)) (boundOf small) 14 true then return some (mkApp h x)
+  if full then omegaProve (mkConst ``False) else return none
 
 /-- Split a goal as the failed step asks. Empty array: no split possible. -/
 def splitFor (g : MVarId) (wt : Want) : X (Option (Array MVarId)) := g.withContext do
@@ -520,32 +508,13 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   let saved ← Meta.saveState
   let nat := (← get).nat
   let st ← get
-  let slow := (← IO.getEnv "A64KT").isSome
-  modify fun s => { s with root := some g }
-  if (← IO.getEnv "A64K").isSome then a64Log fun _ => return s!"start of path {g.name}, inside of {(st.root.map (·.name)).getD .anonymous}"
   act g
-  modify fun s => { s with root := st.root }
-  if slow then a64Log fun _ => return s!"{← IO.monoMsNow} path? {g.name}"
   let ty ← instantiateMVars (← g.getType)
   let h ← instantiateMVars (mkMVar g)
   if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
-  if (← IO.getEnv "A64K").isSome then
-    let n ← h.numObjs
-    a64Log fun _ => return s!"sizes {g.name} objects {n} depth {h.approxDepth}"
-    g.withContext <| checkK s!"a path {g.name} before sharing" h
-    g.withContext <| checkK s!"a path {g.name} before sharing, against the statement" (mkApp2 (mkConst ``id [0]) ty h)
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
-  if (← IO.getEnv "A64K").isSome then
-    let n ← h.numObjs
-    a64Log fun _ => return s!"sizes {g.name} shared objects {n}"
-  g.withContext <| checkK s!"a path {g.name}" h
-  let t0 ← IO.monoMsNow
-  if slow then a64Log fun _ => do
-    let n := (h.foldConsts 0 fun _ n => n + 1)
-    return s!"{← IO.monoMsNow} theorem? {g.name} objects {← h.numObjs} depth {h.approxDepth} constants {n} skip {(← getOptions).getBool `debug.skipKernelTC}"
-  let h ← g.withContext <| withOptions (fun o => if slow then o.setBool `Elab.async false else o) <| mkAuxTheorem ty h (zetaDelta := true)
-  if slow then a64Log fun _ => return s!"{t0} theorem {(← IO.monoMsNow) - t0} ms {g.name}"
+  let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
   saved.restore
@@ -556,65 +525,13 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead }
   g.assign h
 
-/-- Debugging: the smallest part of a proof that the kernel does not check within a limit, and the way there. -/
-partial def slowPart (e : Expr) (log : String → MetaM Unit) (depth : Nat := 0) : MetaM Unit := do
-  let slow (e : Expr) : MetaM Bool := do
-    if e.isFVar || e.isConst || e.isSort || e.isLit || e.isBVar then return false
-    let ty ← inferType e
-    let xs := ((← getLCtx).foldl (init := #[]) fun a d => if d.isImplementationDetail then a else a.push d.toExpr)
-    let v ← mkLambdaFVars xs e (usedOnly := true); let t ← mkForallFVars xs ty (usedOnly := true)
-    let d := Declaration.opaqueDecl { name := `slowPart.probe, levelParams := [], type := t, value := v, isUnsafe := false, all := [`slowPart.probe] }
-    match (← getEnv).addDeclCore 40000000 100000 d none with
-    | .ok _ => return false
-    | .error .deterministicTimeout => return true
-    | .error (.other m) => log s!"other: {m}"; return false
-    | .error ex => log s!"error {(← (ex.toMessageData {}).toString).take 300}"; return false
-  match e with
-  | .lam n d b bi => withLocalDecl n bi d fun x => slowPart (b.instantiate1 x) log depth
-  | .mdata _ b => slowPart b log depth
-  | .letE n t v b _ =>
-    if ← slow v then slowPart v log (depth + 1) else withLetDecl n t v fun x => slowPart (b.instantiate1 x) log depth
-  | _ =>
-    let f := e.getAppFn; let args := e.getAppArgs
-    let head := if f.isConst then toString f.constName! else "function"
-    for x in args.push f, k in [0:args.size + 1] do
-      if ← slow x then
-        log s!"{depth} {head} argument {k}"
-        return ← slowPart x log (depth + 1)
-    log s!"HERE {head}: {(toString (← ppExpr (← inferType e))).take 1500}"
-    for x in args, k in [0:args.size] do log s!"  {k}: {((toString (← ppExpr x)).replace "\n" " ").take 400}"
-
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
 partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
-  let timed (act : CoreM Unit) : CoreM Unit := do
-    -- debugging: the kernel's time for each theorem, checked here and now
-    if (← IO.getEnv "A64KT").isNone then return ← act
-    let t0 ← IO.monoMsNow
-    if let some log ← IO.getEnv "A64LOG" then
-      let some info := srcs.findSome? fun e => e.find? n | return
-      let v := info.value?.getD (mkConst ``True)
-      let ty := (toString (← (ppExpr info.type).run')).replace "\n" " "
-      (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n} objects {← v.numObjs} depth {v.approxDepth} uses {v.getUsedConstants.toList.take 40}\nstatement {ty.take 6000}"
-    if let some (ConstantInfo.thmInfo v) := srcs.findSome? fun (e : Environment) => e.find? n then
-      match (← getEnv).addDeclCore 60000000 100000 (.thmDecl v) none with
-      | .error .deterministicTimeout =>
-        let put (l : String) : MetaM Unit := do
-          if let some log ← IO.getEnv "A64LOG" then
-            let h ← IO.FS.Handle.mk log .append
-            h.putStrLn l; h.flush
-        (put s!"{t0} slow theorem {n}").run'
-        (slowPart v.value put).run'
-        throwError "slow theorem"
-      | _ => pure ()
-    withOptions (fun o => o.setBool `Elab.async false) act
-    let some log ← IO.getEnv "A64LOG" | return
-    let h ← IO.FS.Handle.mk log .append
-    h.putStrLn s!"{t0} adopted {(← IO.monoMsNow) - t0} ms {n}"
   if (← getEnv).contains n then return
   let some info := srcs.findSome? fun e => e.find? n | throwError "unknown constant {n}"
   for c in info.getUsedConstantsAsSet do adopt srcs c
   match info with
-  | .thmInfo v => timed (addDecl (.thmDecl v))
+  | .thmInfo v => addDecl (.thmDecl v)
   | .defnInfo v => addDecl (.defnDecl v)
   | _ => throwError "constant {n}"
 
@@ -649,21 +566,13 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
   match wp? ty with
   | none => finish g
   | some w =>
-    let ends (how : String) : X Unit := do
-      if (← IO.getEnv "A64K").isNone then return
-      if let some r := (← get).root then
-        a64Log fun _ => return s!"end of path {r.name} at {(wordLit? w.pc).getD 0}: {how}"
-        r.withContext <| checkK s!"path {r.name} with its end, {how}" (← instantiateMVars (mkMVar r))
-    if (← IO.getEnv "A64K").isSome then if let some r := (← get).root then
-      if ← g.withContext do return (← getLCtx).any fun d => !d.isImplementationDetail && d.type.isAppOfArity ``Or 2 then
-        r.withContext <| checkK s!"path up to {(wordLit? w.pc).getD 0} step {(← get).steps}" (← instantiateMVars (mkMVar r))
     -- loops with an unknown number of iterations
     if (← get).summ then
       let a? := wordLit? w.pc
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
       if (← get).atHead then modify fun s => { s with atHead := false } else
         if let some (ih, h, e) ← insideLoop? g then
-          if a? == some h then closeLoop g w ih; ends "loop"; return
+          if a? == some h then return ← closeLoop g w ih
           unless isIn h e do
             let (g, eq?) ← leaveLoop g w ih
             match eq? with
@@ -690,7 +599,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     let res : Except MessageData (Option (Array MVarId)) ← (try return .ok (← stepWP g w) catch ex => return .error ex.toMessageData)
     modify fun s => { s with loops := false }
     let new ← match res with
-      | .ok none => finish g; ends "return"; return
+      | .ok none => finish g; return
       | .ok (some new) =>
         let fresh := (← get).fresh
         let mut new' := #[]
@@ -713,7 +622,6 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           let (h?, _) ← g.withContext (refuteFacts.run #[])
           match h? with
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
-                      ends "contradiction"
                       return
           | none =>
             let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
@@ -726,7 +634,6 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     allPaths finish new
 
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
-  if (← IO.getEnv "A64K").isSome then a64Log fun _ => return s!"paths {(← pure new).map (·.name)}"
   if let #[g] := new then runAll finish g
   else
     -- the processor has a second core
@@ -1777,7 +1684,6 @@ where
     | none => return g
     | some h => g.replaceTargetEq cur h
   solveMout (g : MVarId) (depth : Nat) : X Unit := do
-    let g0 := g
     let g ← foldLists g
     let some (_, a, rhs) := (← instantiateMVars (← g.getType)).eq? | throwError "region"
     let m := a.appArg!
@@ -1841,7 +1747,6 @@ where
             gs ← gs.flatMapM fun g => simpWith `mout1 (`(tactic| simp only [getD_append, getD_slice, getD_take, getD_drop, getD_replicate, getD_map_range, bytes_length, List.length_cons, List.length_nil, List.length_map, List.length_range, List.getD_cons_zero, List.getD_cons_succ, Nat.reduceAdd, Nat.reduceSub, Nat.reduceLT, ↓reduceIte])) g
             gs ← gs.flatMapM fun g => simpWith `mout2 (`(tactic| simp [getD_append, getD_slice, getD_take, getD_drop, getD_bytes, getD_replicate, getD_map_range, a64_val, bytes, extApp, setApp, shrApp, List.getD_cons_zero, List.getD_cons_succ, -List.getD_eq_getElem?_getD])) g
             for g in gs do solveValue g depth
-          g2.withContext <| checkK s!"byte {o}" (← instantiateMVars gm)
           all := mkAppN (mkConst ``all_next) #[F, mkNatLit a, mkNatLit o, all, ← instantiateMVars gm]
         return (all, F)
       let p ← gr.withContext <| return mkAnd (leE (mkNatLit a) (mkFVar j)) (← mkAppM ``LT.lt #[mkFVar j, mkNatLit b])
@@ -1868,13 +1773,7 @@ where
         return m.mvarId!
       c2 := c'
     gr ← rwSplice gr
-    if hasFill c2 then
-      solveFilled gr depth
-      gr.withContext <| checkK "filled region" (mkMVar gr)
-      if (← IO.getEnv "A64K").isSome then
-        gr.withContext <| do checkK "filled region, against the statement" (mkApp2 (mkConst ``id [0]) (← gr.getType) (mkMVar gr))
-        g0.withContext <| do checkK "region, against the statement" (mkApp2 (mkConst ``id [0]) (← g0.getType) (mkMVar g0))
-      return
+    if hasFill c2 then return ← solveFilled gr depth
     let gs ← script gr (← `(tactic| ((try simp only [Mm.get]); (try simp only [List.getD_cons_zero, List.getD_cons_succ, getD_flat, getD_append, getD_slice, getD_take, getD_drop, getD_map_range, List.length_reverse, bytes_length]); first | rfl | skip)))
     for g in gs do solveValue g depth
 
@@ -1934,9 +1833,8 @@ where
     guard (j.isFVar && j == j' && lo < hi && hi ≤ lo + 8)
     return (j, lo, hi)
   /-- An equation of bytes that may name the same elements by different indices. -/
-  leaf (g0 : MVarId) (depth : Nat) : X Unit := do
-    let g ← oneIndex (← clean g0)
-    g0.withContext <| checkK "one name for an index" (mkMVar g0)
+  leaf (g : MVarId) (depth : Nat) : X Unit := do
+    let g ← oneIndex (← clean g)
     g.withContext do
       if let some (_, a, b) := (← instantiateMVars (← g.getType)).eq? then
         if let (some h, _) ← (sameIndex a b).run #[] then g.assign h; return
@@ -2034,10 +1932,6 @@ elab "a64_run" : tactic => do
         return ← g.withContext do g.assign (← mkFalseElim (← g.getType) h)
       let (gs, _) ← Elab.runTactic g (← `(tactic| a64_last))
       unless gs.isEmpty do throwError "open goals"
-      if (← IO.getEnv "A64K").isSome then
-        g.withContext <| checkK "goals at the return address" (mkMVar g)
-        g.withContext <| do checkK "goals at the return address, against the statement" (mkApp2 (mkConst ``id [0]) (← g.getType) (mkMVar g))
-        if let some r := (← get).root then r.withContext <| checkK "path with its end" (← instantiateMVars (mkMVar r))
      for g in gs do
       let saved ← Meta.saveState
       try last g catch ex =>

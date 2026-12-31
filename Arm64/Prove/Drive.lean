@@ -534,7 +534,7 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
     out := (h, (collectFVars {} (← instantiateMVars (← inferType h))).fvarIds) :: out
   return out
 
-/-- Whether the run with loop summaries is on. Also the tactics that a run starts at the end of a path look at it. -/
+/-- Whether the run with loop summaries is on. The tactics that a run starts at the end of a path look at it, too. -/
 initialize withSummaries : IO.Ref Bool ← IO.mkRef false
 
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
@@ -804,8 +804,9 @@ where
       return none
     tryCatchRuntimeEx body handler
 
-/-- `omegaProveIn`. With loop summaries, a long proof becomes a lemma of its own. Such proofs share many of their parts, and the kernel, when it
-meets two copies of one, compares them part by part along every way through them: it was seen not to come back. -/
+/-- `omegaProveIn`. With loop summaries, a long proof becomes a lemma of its own. Such a proof uses many of its parts more than once. When the
+kernel meets two copies of one, it can compare them part by part along every way through them, and then it does not come back. The name of a lemma
+is compared at once. Without summaries the proofs stay in place, as they were. -/
 def omegaProve (p : Expr) : Y (Option Expr) := do
   let some h ← omegaProveIn p | return none
   unless ← withSummaries.get do return some h
@@ -1854,7 +1855,6 @@ def stepWP (g : MVarId) (w : WPv) : X (Option (Array MVarId)) := g.withContext d
       let ty ← m.getType
       pf' := pf'.replace fun e => if e == .mvar m then some (mkApp2 (mkConst ``sorryAx [0]) ty (mkConst ``false)) else none
     let t0 ← IO.monoMsNow
-    a64Log fun _ => return s!"{t0} kernel? step at {← ppExpr w.pc}"
     match Kernel.check (← getEnv) (← getLCtx) pf' with
     | .ok _ => pure ()
     | .error e => IO.eprintln s!"KERNEL at {← ppExpr w.pc}: {← (e.toMessageData {}).toString}"
