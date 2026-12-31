@@ -447,18 +447,24 @@ end veil
         self.assertRegex(out, r'loops: 0 summaries')
 
     def test_counters_that_miss_their_end(self):
-        """A loop that moves a counter in memory until it meets a value has a summary only if the counter gets there."""
+        """A loop that moves a counter in memory until it meets a value has a summary only if the counter gets there. The three that miss it run
+        for ever for some inputs, so unrolling them ends at the time limit whatever the rule does: the trace says why there is no summary."""
         sys.path.insert(0, str(ROOT / 'tests/fixtures/meters'))
         import meters
+        reasons = {'stairs': 'no bound', 'bucket': 'stores', 'candles': 'a counter that starts at an unknown value'}
         for name, (*_, true) in meters.CASES.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as t:
                 meters.write(pathlib.Path(t), name)
                 r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/meters/{name}.elf',
                                     '--signature', f'{t}/{name}.json', '--contract', f'{t}/{name}.lean', '--name', f'{name}.contract', '--out', f'{t}/out',
-                                    '--seconds', '60'], cwd=ROOT, capture_output=True, text=True)
+                                    '--seconds', '60'], cwd=ROOT, capture_output=True, text=True, env={**os.environ, 'A64LOG': f'{t}/log'})
                 last = r.stdout.strip().split('\n')[-1]
                 row = json.loads(last[:last.rindex('}') + 1])
                 self.assertEqual((r.returncode == 0, row['label']), (true, 'unconditional' if true else 'inconclusive'), r.stdout + r.stderr)
+                log = (pathlib.Path(t) / 'log').read_text()
+                self.assertEqual(': counter in memory, steps' in log, true)
+                if not true:
+                    self.assertEqual(set(re.findall(r'no summary with a counter in memory: (.*)', log)), {reasons[name]})
 
     def test_few_notches_are_unrolled(self):
         """`dim_lamp` has one summary. With at most 15 notches its loop is unrolled, as before there was a summary for it."""
