@@ -8,6 +8,11 @@ os.environ.setdefault('ARM2LEAN_WORK', os.environ.get('ADHOC_IMAGES', ''))
 from tools.prove import core  # noqa: E402
 from common import contract, contract_dir, work  # noqa: E402
 
+OUT = pathlib.Path(os.environ.get('ADHOC_OUT', '/tmp'))
+_print = print
+def print(*a):  # numbers and general causes, also in a file of the run
+    _print(*a); (OUT / 'diag.txt').open('a').write(' '.join(map(str, a)) + chr(10))
+
 def recursive(text):
     """Definitions of the contract that call themselves, and the others."""
     parts = re.split(r'(?m)^(?=def |theorem |/--)', text); rec, flat = [], []
@@ -40,7 +45,8 @@ def main():
         print('  steps', len(pcs), 'last addresses (offset in .text)', [hex(p - 0x10000000) for p in pcs[-4:]])
         print('  path ends', sum(l.startswith('post goal') for l in lines), 'splits', sum(l.startswith('split on') for l in lines))
         for l in lines:
-            if re.match(r'^loop \d+: no summary: [a-z ]+', l): print('  ', re.match(r'^(loop \d+: no summary: [a-z ]+)', l).group(1))
+            if re.match(r'^(loop|records) \d+: no summary: [a-z ]+', l): print('  ', re.match(r'^((loop|records) \d+: no summary: [a-z ]+)', l).group(1))
+            if re.match(r'^records \d+: strides', l): print('  ', l[:120])
         t0 = t = None; walks = []; ends = []; misfits = 0; fails = []
         for l in lines:
             m = re.match(r'^(\d{5,}) (pc|value|tt)', l)
@@ -54,7 +60,7 @@ def main():
         i = o.find('error:')
         err = o[i:i + 200000] if i >= 0 else ''
         first = err.split('\n')[0]
-        print('  first message:', next((t for p, t in ((r'unsolved goals', 'unsolved goals'), (r'bound not proved', 'memory bound not proved'), (r'outside', 'access not placed'),
+        print('  first message:', next((t for p, t in ((r'no record fits', 'an arrival fits no record'), (r'not solved', 'contract goal not solved'), (r'unsolved goals', 'unsolved goals'), (r'bound not proved', 'memory bound not proved'), (r'outside', 'access not placed'),
               (r'unexpected|expected', 'syntax'), (r'unknown distance', 'store at an unknown distance'), (r'maximum recursion', 'recursion depth')) if re.search(p, err[:3000])), 'other'))
         hyps = err.split('⊢')[0]
         print('  facts at the failed access: precondition still folded in one hypothesis:', bool(re.search(rf'hpre : ', hyps)),
