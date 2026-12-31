@@ -1,6 +1,6 @@
 #!/bin/bash
 # build errors, then examples and trace. scratch/build.sh [EXAMPLE...]
-lake build Arm64.Prove CC2Lean checkproof > "$ADHOC_OUT/build.txt" 2>&1; rc=$?; echo "build $rc"; grep -v "^trace" "$ADHOC_OUT/build.txt" | head -c 60000 > "$ADHOC_OUT/b" ; mv "$ADHOC_OUT/b" "$ADHOC_OUT/build.txt"
+lake build Arm64.Prove CC2Lean checkproof > "$ADHOC_OUT/build.txt" 2>&1; rc=$?; echo "build $rc"; grep -A25 "error" "$ADHOC_OUT/build.txt" | grep -v "^trace" | head -c 60000 > "$ADHOC_OUT/b" ; mv "$ADHOC_OUT/b" "$ADHOC_OUT/build.txt"
 [ $rc = 0 ] || exit 1
 for n in "$@"; do
   d=examples/functions; [ -f scratch/ex/$n.json ] && d=scratch/ex

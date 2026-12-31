@@ -57,3 +57,19 @@ void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
 }
 /* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
+/* rounds that only the contract bounds: the first digit behind the point that is not 0, of a fraction of 128 bits, as a mark from a table. Each round
+   multiplies two words by ten, with a carry from the lower to the upper one. What is left of the fraction stays in place */
+static const uint8_t marks[10] = {97, 99, 101, 103, 105, 107, 109, 111, 113, 115};
+uint32_t first_digit(uint64_t *f) {
+    uint64_t lo = f[0], hi = f[1], digit;
+    do {
+        __uint128_t a = (__uint128_t)lo * 10, b = (__uint128_t)hi * 10 + (uint64_t)(a >> 64);
+        lo = (uint64_t)a; hi = (uint64_t)b; digit = (uint64_t)(b >> 64);
+    } while (!digit);
+    f[0] = lo; f[1] = hi;
+    return marks[digit];
+}
+/* two loops under a precondition that is recursive too, short enough to be unrolled: entries below v in a rising list of 5;
+   ones at the low end of a byte */
+uint32_t rank_in_5(const uint8_t *p, uint8_t v) { uint32_t k = 0; while (k < 5 && p[k] < v) k++; return k; }
+uint32_t low_ones(uint8_t x) { uint32_t k = 0; while (x & 1) { x >>= 1; k++; } return k; }

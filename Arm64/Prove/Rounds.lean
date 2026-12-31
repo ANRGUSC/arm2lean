@@ -169,9 +169,10 @@ def equal? (cx : Walk) (t w : Expr) : MetaM (Option Expr) := do
           let ty ← h.getType
           unless ty.isAppOfArity ``Held 1 do return g
           subst (← g.changeLocalDecl h ty.appArg!) h
-      g.withContext do
-        let some h ← Core.withCurrHeartbeats <| withTheReader Core.Context ({ · with maxHeartbeats := 400000000 }) (cx.prove (← instantiateMVars (← g.getType))) | return none
-        g.assign h
+      let h? ← g.withContext <| Core.withCurrHeartbeats <| withTheReader Core.Context ({ · with maxHeartbeats := 400000000 }) do
+        cx.prove (← instantiateMVars (← g.getType))
+      let some h := h? | return none
+      g.assign h
       let h ← instantiateMVars m
       if h.hasMVar || h.hasFVar then return none
       return some h) fun _ => return none
