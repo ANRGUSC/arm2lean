@@ -6,7 +6,7 @@ for v in "$@"; do
   w=$(mktemp -d)/t; mkdir -p $w; cp -r $R/. $w/; cd $w
   for c in ${v//+/ }; do c=${c%%.*}; [ -f scratch/$c.patch ] && git apply scratch/$c.patch; done
   python3 scratch/prof.py $v | tee -a "$ADHOC_OUT/summary.txt"
-  s=$(date +%s); lake build Arm64.Prove CC2Lean checkproof > "$ADHOC_OUT/build-$v.txt" 2>&1; echo "$v build exit $? seconds $(( $(date +%s) - s ))" | tee -a "$ADHOC_OUT/summary.txt"
+  s=$(date +%s); lake build Arm64.Prove CC2Lean checkproof > "$ADHOC_OUT/build-${v//+/_}.txt" 2>&1; echo "$v build exit $? seconds $(( $(date +%s) - s ))" | tee -a "$ADHOC_OUT/summary.txt"
   export ARM2LEAN_WORK=$w/work ARM2LEAN_EVIDENCE=$w/ev PROVE_PARALLEL=1; mkdir -p $ARM2LEAN_WORK $ARM2LEAN_EVIDENCE
   for d in "$ADHOC_IMAGES" "$ADHOC_IMAGES/a64"; do [ -d "$d/$f" ] && cp -r "$d/$f" $ARM2LEAN_WORK/ && cp $d/*.json $ARM2LEAN_WORK/ 2>/dev/null; done
   CMPROF= ; [[ $v == *clock* ]] && export CMPROF=$w/events || unset CMPROF
