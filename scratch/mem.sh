@@ -21,5 +21,5 @@ grep -E "^$id " /tmp/$id.out | cut -c1-120 > "$ADHOC_OUT/row.txt"
 echo "row done"
 grep -cE "^open" $A64LOG
 # general step names only: what the search tried and gave up on, without terms
-grep -oE "^(tt: (bits [0-9]+|too many input bits|block rule[^:]*|table index of [0-9]+ bits|new atom)|omega over facts|bounds: [0-9]+ facts|post goal|loop [a-z ]*|summary [a-z ]*)" $A64LOG | sort | uniq -c > "$ADHOC_OUT/steps.txt"
+grep -oE "^(tt: (bits [0-9]+, nodes [0-9]+|runs: [a-z ,0-9]+|too many input bits|block rule[^:]*|table index of [0-9]+ bits|new atom)|omega over facts|bounds: [0-9]+ facts|post goal|cut: [a-zA-Z' 0-9]+|bounds: [a-zA-Z' ]+|kernel [0-9]+ ms (runs|cut|goal|path)[a-z: ]*|loop [a-z ]*|summary [a-z ]*)" $A64LOG | uniq -c | tail -400 > "$ADHOC_OUT/steps.txt"
 grep -oE "^[0-9]+ pc [0-9]+ steps [0-9]+" $A64LOG | tail -60 >> "$ADHOC_OUT/steps.txt"
