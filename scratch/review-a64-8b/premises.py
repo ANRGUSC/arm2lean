@@ -1,10 +1,10 @@
-"""Which premises does the judge accept? Uses the proof of knob_add. NOT FOR MERGING."""
+"""Which premises does the judge accept? Uses the proof of gain_add. NOT FOR MERGING."""
 import json, pathlib, subprocess as sp, sys, tempfile
 sys.path[:0] = ['.', 'tools/cohort']
 from tools.prove import core
 S = pathlib.Path('scratch/review-a64-8b'); out = pathlib.Path(tempfile.mkdtemp())
 m, c, k = 'Proof.Image', 'Proof.Contract', 'att.contract'
-n, before = core.prepare(out, S / 'knob_add.elf', json.loads((S / 'two.json').read_text()), S / 'knob_add.lean', m, c)
+n, before = core.prepare(out, S / 'gain_add.elf', json.loads((S / 'two.json').read_text()), S / 'gain_add.lean', m, c)
 row, o, f = core.decide(out, m, c, k, before)
 print('row', row)
 def show(name, stmt, proof, *more):
