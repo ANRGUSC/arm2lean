@@ -107,11 +107,12 @@ def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
     g := g'; w := w'
   return (g, w)
 
-/-- The definitions of a contract that are recursive. -/
+/-- Whether one of these definitions is recursive. Lean compiles structural recursion to `brecOn` and the other kinds to a `fix`. (A plain `match` may
+use `rec`, which says nothing.) -/
 def recursive (defs : Array Name) : MetaM Bool := do
   for n in defs do
     if let some (.defnInfo d) := (← getEnv).find? n then
-      if d.value.getUsedConstants.any fun c => c matches .str _ "brecOn" | .str _ "rec" | .str _ "fix" then return true
+      if d.value.getUsedConstants.any fun c => match c with | .str _ s => s.startsWith "brecOn" || s == "fix" | _ => false then return true
   return false
 
 /-- The simp set for contracts, without rules that open words. -/
