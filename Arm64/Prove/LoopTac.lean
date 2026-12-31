@@ -426,7 +426,7 @@ def planOnce (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option 
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
   let wanted := (← get).want; let tab := (← get).tabOpen
-  saved.restore; set { st with tabOpen := tab.map (·.filter outer) }
+  saved.restore; set { st with tabOpen := tab.map fun (xs : Array Expr) => xs.filter fun x => outer x }
   match r with
   | .ok p =>
     if let some p := p then
