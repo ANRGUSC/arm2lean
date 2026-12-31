@@ -1776,7 +1776,14 @@ def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) 
         mkNatLit B, mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkRawNatLit n, hu, boolRfl], hr, boolRfl, boolRfl, hAll]
       out := out.push (fact, mkExpectedPropHint proof fact)
       continue
-    let lt (n : Nat) : Y (Option Expr) := do omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n])
+    -- first by one lemma for each operation: the kernel checks that at once, but not every proof of the general search (an index that is a
+    -- multiple of an entry of another table)
+    let upper? ← numberUpper iN
+    let lt (n : Nat) : Y (Option Expr) := do
+      let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
+      if let some (u, hu) := upper? then
+        if u < n then return some (mkExpectedPropHint (mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkNatLit n, hu, boolRfl]) ltE)
+      omegaProve ltE
     let far := tableRoom img k sz.bytes
     -- the least number of bytes that holds every index: first by powers of two, then by halves
     let mut lo := 0; let mut best : Option (Nat × Expr) := none
@@ -1796,7 +1803,9 @@ def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) 
       | none => lo := mid
     let n := hi
     let hs ← if sz.bytes == 1 then mkAppM ``Nat.mod_one #[iN] else do
-      let some h ← omegaProve (← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)) | continue
+      let hsE ← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)
+      if let some h ← numberFact iN hsE then pure h else
+      let some h ← omegaProve hsE | continue
       pure h
     let B := (List.range (n / sz.bytes)).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (e * sz.bytes + k))).toNat) 0
     -- no news if the largest entry fills the width
@@ -2056,6 +2065,31 @@ def stepWP (g : MVarId) (w : WPv) : X (Option (Array MVarId)) := g.withContext d
       let some _ := (← getMCtx).findDecl? m | continue
       let ty ← m.getType
       pf' := pf'.replace fun e => if e == .mvar m then some (mkApp2 (mkConst ``sorryAx [0]) ty (mkConst ``false)) else none
+    pf' ← instantiateMVars pf'
+    for m in (← getMVars pf') do
+      if (← getMCtx).findDecl? m |>.isNone then continue
+      let ty ← instantiateMVars (← m.getDecl).type
+      pf' := pf'.replace fun e => if e == .mvar m then some (mkApp2 (mkConst ``sorryAx [0]) ty (mkConst ``false)) else none
+    -- its parts first, the smallest ones first
+    let mut parts : Array Expr := #[]
+    let mut todo := #[pf']
+    while !todo.isEmpty && parts.size < 400 do
+      let e := todo.back!; todo := todo.pop
+      if e.isApp && !e.hasLooseBVars then
+        if (← (try isProp (← inferType e) catch _ => pure false)) then unless parts.contains e do parts := parts.push e
+        todo := todo ++ e.getAppArgs
+      else match e with
+        | .mdata _ b => todo := todo.push b
+        | .lam _ _ b _ => if !b.hasLooseBVars then todo := todo.push b
+        | _ => pure ()
+    for e in parts.reverse do
+      let t0 ← IO.monoMsNow
+      a64Log fun _ => return s!"check part {e.getAppFn.constName?} : {((toString (← ppExpr (← inferType e))).replace "\n" " ").take 700}"
+      let _ := Kernel.check (← getEnv) (← getLCtx) e
+      let r := Kernel.check (← getEnv) (← getLCtx) e
+      let ok := match r with | .ok _ => true | .error _ => false
+      let t1 ← IO.monoMsNow
+      if t1 - t0 > 50 || !ok then a64Log fun _ => return s!"checked part {ok} {t1 - t0} ms"
     let t0 ← IO.monoMsNow
     match Kernel.check (← getEnv) (← getLCtx) pf' with
     | .ok _ => pure ()
