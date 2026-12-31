@@ -281,7 +281,7 @@ def planLoop (w : WPv) (h last : Nat) : X (Option Plan) := do
       for ((a, b), k) in (w1.r.getAppArgs.zip (w'.r.getAppArgs)).zipIdx do
         if let some d := p.steps[k]! then
           if a != b || d.by_ != 0 then
-            unless growth? a b (some d.width) == some d do
+            unless growth? a b (some d) == some d do
               -- a literal at the start doesn't tell the width: it shows after an iteration
               let v := partWidth b
               let again := if v < d.width && (part? v w.r.getAppArgs[k]!).isSome then some { width := v, by_ := d.by_ % 2 ^ v } else none
