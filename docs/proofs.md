@@ -66,12 +66,12 @@ python3 examples/functions/run.py                    # all 23 example functions
    loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
 
 11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
-   without a first table (`leaf[root[x >> 8] + (x & 255)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is
+   without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is
    not built entry by entry. The inputs are cut into blocks of `2 ^ o` consecutive values. Inside a block the index runs through consecutive
    entries, so the block of the truth table is a stretch of the table's bit planes, and the kernel compares stretches (`TV.blk`): one pass over
    the entries to check the planes, one pass over the blocks. What it needs: one input word; the index is `q + S * (base + low bits)`, where `base`
    depends on the high bits only, through a first table or directly (both are guessed from the terms and proved by linear arithmetic over the
-   equations of the terms); what is done with the entry afterwards (more reads, sums, bit fields) is a function of the index alone.
+   equations of the terms, after every remainder that changes nothing is said to change nothing: `modFree`); what is done with the entry afterwards (more reads, sums, bit fields) is a function of the index alone.
    The bytes of each table are one number (`Packed`), a read is a shift and a mask (`rdT`), because a read through the image's list of blocks
    costs the kernel thousands of steps. The kernel keeps every number of one check until the check ends, so entries (512 at a time), blocks (128)
    and the comparisons of a goal over more than 20 input bits are theorems of their own. Facts of the context about values read from the image are
@@ -83,7 +83,7 @@ python3 examples/functions/run.py                    # all 23 example functions
    A contract is also evaluated as it stands by bounds (`bProp`, `bBool`, `bNat`): comparisons of a number with literals are decided when its
    proved bounds lie on one side of the literal, an `if` is followed when its condition is decided or when both cases give the same value, a list is
    gone through one element at a time. This closes the goal for inputs beyond every range that a contract lists, without any table of inputs.
-   Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages), `grade_of` (a signed argument and thresholds).
+   Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
    `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
