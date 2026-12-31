@@ -565,7 +565,7 @@ partial def slowPart (e : Expr) (log : String → MetaM Unit) (depth : Nat := 0)
     let xs := ((← getLCtx).foldl (init := #[]) fun a d => if d.isImplementationDetail then a else a.push d.toExpr)
     let v ← mkLambdaFVars xs e (usedOnly := true); let t ← mkForallFVars xs ty (usedOnly := true)
     let d := Declaration.opaqueDecl { name := `slowPart.probe, levelParams := [], type := t, value := v, isUnsafe := false, all := [`slowPart.probe] }
-    match (← getEnv).addDeclCore 40000000 d none with
+    match (← getEnv).addDeclCore 40000000 (kernelMaxRecDepth (← getOptions)) d none with
     | .ok _ => return false
     | .error .deterministicTimeout => return true
     | .error (.other m) => log s!"other: {m}"; return false
@@ -596,8 +596,8 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
       let v := info.value?.getD (mkConst ``True)
       let ty := (toString (← (ppExpr info.type).run')).replace "\n" " "
       (← IO.FS.Handle.mk log .append).putStrLn s!"{t0} adopt? {n} objects {← v.numObjs} depth {v.approxDepth} uses {v.getUsedConstants.toList.take 40}\nstatement {ty.take 6000}"
-    if let some (.thmInfo v) := srcs.findSome? fun e => e.find? n then
-      match (← getEnv).addDeclCore 60000000 (.thmDecl v) none with
+    if let some (ConstantInfo.thmInfo v) := srcs.findSome? fun (e : Environment) => e.find? n then
+      match (← getEnv).addDeclCore 60000000 (kernelMaxRecDepth (← getOptions)) (.thmDecl v) none with
       | .error .deterministicTimeout =>
         let put (l : String) : MetaM Unit := do
           if let some log ← IO.getEnv "A64LOG" then
