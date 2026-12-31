@@ -32,3 +32,9 @@ uint32_t char_class(uint32_t c) { return c < 128 ? class_entry[class_block[c >> 
 void number_bytes(uint8_t *p, uint64_t len) { for (uint64_t i = 0; i < len; i++) p[i] = (uint8_t)i; }
 void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len--) *to++ = (uint8_t)~*from++; }
 void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }
+
+/* tables with more entries than a proof can go through one by one (tables.h is written by tables.py):
+   a long table at a 14-bit index, and a table in two stages at a 16-bit code */
+#include "tables.h"
+uint32_t shade_of(uint32_t level) { return level < 16384 ? shade_tab[level] : 255; }
+uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 8] + (code & 255)] : 7; }
