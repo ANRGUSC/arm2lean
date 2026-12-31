@@ -512,6 +512,15 @@ def omegaFacts (facts : Array Expr) (goal : Expr) : MetaM (Option Expr) := do
     saved.restore
     return none
 
+/-- A theorem of its own. With `A64SYNC` the kernel's check is waited for and its time is logged. -/
+def auxThm (what : String) (ty h : Expr) : MetaM Expr := do
+  let r ← mkAuxTheorem ty h (zetaDelta := true)
+  if (← IO.getEnv "A64SYNC").isSome then
+    let t0 ← IO.monoMsNow
+    let _ ← IO.wait (← getEnv).checked
+    a64Log fun _ => return s!"kernel {(← IO.monoMsNow) - t0} ms {what}"
+  return r
+
 /-- A closed number, computed by the kernel's evaluator. -/
 def kernelNat (e : Expr) : MetaM Nat := do
   match ← quickWhnf e with
@@ -557,7 +566,7 @@ def packedTable (imgE k : Expr) (len : Nat) : MetaM (Expr × Expr) := do
   let stmt := mkApp4 (mkConst ``Packed) imgE k (mkRawNatLit len) TE
   let rfl' := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
   let prf := mkAppN (mkConst ``packed_of) #[imgE, k, mkRawNatLit len, TE, rfl', rfl']
-  let h ← mkAuxTheorem stmt prf (zetaDelta := true)
+  let h ← auxThm "packed" stmt prf
   return (TE, h)
 
 /-- The equations of the nodes below `root` that linear arithmetic can use: what a node equals in terms of its
@@ -701,6 +710,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
       let saved ← saveState
       try
         let H := min (2 ^ (N - o)) (U / 2 ^ o + 1)
+        a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: start, table node {ti}"
         let xh ← mkAppM ``HDiv.hDiv #[t, ← two o]
         let xl ← mkAppM ``HMod.hMod #[t, ← two o]
         let cond ← mkAppM ``LT.lt #[xh, mkNatLit H]
@@ -751,6 +761,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           mkLambdaFVars #[hv] (← lin R hv)
         -- where the blocks start, and how many entries they reach
         let bases ← evalVals baseE H
+        a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: first entries of {H} blocks"
         let n := bases.foldl max 0 + 2 ^ o
         let len2 := q0 + S * (n - 1) + bytes
         let (T2, hP2) ← packedTable imgE kE len2
@@ -822,6 +833,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           let F ← withLocalDeclD `j natTy fun jv => do
             mkLambdaFVars #[jv] (bd.instantiate1 (← mkAdd (mkNatLit q0) (← mkMul (mkNatLit S) jv)))
           let vs ← evalVals F n
+          a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: values of {n} entries"
           let Pl := planesOf vs
           let PlE := listE Pl
           let ones := 2 ^ 2 ^ o - 1
@@ -831,6 +843,7 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
               z := z * 2 ^ 2 ^ o + ((p >>> bases[h]!) &&& ones)
             return z
           let ZE := listE Z
+          a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: tables"
           let nE := mkRawNatLit n
           let oE := mkNatLit o
           -- the planes hold `F`
@@ -840,8 +853,9 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
             let pred ← withLocalDeclD `i natTy fun iv => do
               let at_ ← mkAdd (mkRawNatLit j0) iv
               mkLambdaFVars #[iv] (mkApp3 (mkConst ``eqBits) (mkApp F at_) at_ PlE)
-            let hc ← mkAuxTheorem (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) tRfl' (zetaDelta := true)
+            let hc ← auxThm "planes" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) tRfl'
             return mkAppN (mkConst ``planes_part) #[F, PlE, mkRawNatLit j0, mkRawNatLit m, hc]
+          a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: planes checked"
           -- the blocks of the tables are stretches of the planes
           let pB ← withLocalDeclD `h natTy fun hv => do
             mkLambdaFVars #[hv] (mkAppN (mkConst ``blkOk) #[oE, nE, baseE, ZE, PlE, hv])
@@ -850,8 +864,9 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           let hB ← uptoParts Qb H 128 fun h0 m => do
             let pred ← withLocalDeclD `i natTy fun iv => do
               mkLambdaFVars #[iv] (mkAppN (mkConst ``blkOk) #[oE, nE, baseE, ZE, PlE, ← mkAdd (mkRawNatLit h0) iv])
-            let hc ← mkAuxTheorem (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) tRfl' (zetaDelta := true)
+            let hc ← auxThm "blocks" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) tRfl'
             return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit h0, mkRawNatLit m, hc]
+          a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: blocks checked"
           let HE := mkNatLit H
           let blk := mkAppN (mkConst ``TV.blk) #[a, mkNatLit N, oE, HE, nE, t, ZE, PlE, F, baseE, hN, hat, hPl, hB, tRfl']
           -- the node is that value
@@ -864,7 +879,8 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           let e12 ← mkEqTrans ceq[fi]! (mkExpectedPropHint (← mkCongrArg byteF e2) (← mkEq (inst bd) thenE))
           let castEq := mkExpectedPropHint (← mkEqTrans e12 (← mkEqSymm (mkExpectedPropHint hif (← mkEq ifT thenE)))) (← mkEq fE ifT)
           let h := mkAppN (mkConst ``TV.cast) #[a, ZE, ifT, fE, blk, castEq]
-          let h ← mkAuxTheorem (mkApp3 (mkConst ``TV) a ZE fE) h (zetaDelta := true)
+          let h ← auxThm "block value" (mkApp3 (mkConst ``TV) a ZE fE) h
+          a64Log fun _ => return s!"{← IO.monoMsNow} tt: block: done"
           out := out.insert fi { l := Z, le := ZE, h }
           done := true
           a64Log fun _ => return s!"tt: block rule, node {fi}: blocks of 2^{o}, {H} of them, {n} entries, {Pl.length} planes"
@@ -1141,7 +1157,7 @@ where
         let heavy : Bool := n.k matches .peq | .plt | .ple | .add | .sub | .mul | .ite | .shl | .shr | .tab ..
         let r ← if N > 20 && heavy then do
             let stmt := mkApp3 (mkConst (if n.prop then ``TP else ``TV)) a r.le n.e
-            pure { r with h := ← mkAuxTheorem stmt r.h (zetaDelta := true) }
+            pure { r with h := ← auxThm "node" stmt r.h }
           else pure r
         vals := vals.push r
       -- facts
@@ -1168,6 +1184,7 @@ where
       let r := mkAppN (mkConst ``TP.get) #[a, mE, cur.le, p, hM, cur.h, tRfl]
       let r := mkAppN r used.reverse
       return some (← mkLambdaFVars (#[a, hM, hN] ++ has) r)
+  a64Log fun _ => return s!"{← IO.monoMsNow} tt: nodes done"
   let some body := exv | return none
   -- the assignment
   let mut aE := mkRawNatLit 0
