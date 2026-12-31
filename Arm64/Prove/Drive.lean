@@ -1,3 +1,4 @@
+import Arm64.Prove.Recursion
 import Arm64.Prove.Exec
 import Arm64.Prove.Floor
 import Arm64.Prove.TruthTac
@@ -193,7 +194,7 @@ def natFacts : Y (List (Expr × Array FVarId)) := do
     if let some e := (← getThe ES).nat[d.fvarId]? then out := e :: out; continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
-    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
+    if ty.isAppOf ``Env.Ok || ty.isAppOf ``Below || ty.isAppOf ``Again || ty.isForall && !ty.isArrow then continue
     let (r, _) ← simp ty c procs
     let e ← match r.proof? with
       | some p => mkEqMP p d.toExpr

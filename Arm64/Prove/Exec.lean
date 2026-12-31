@@ -65,6 +65,10 @@ structure ES where
   summ : Bool := false
   /-- the goal is the start of an iteration that a summary asks for -/
   atHead : Bool := false
+  /-- the goal is the start of an iteration of a loop that follows links -/
+  walkHead : Bool := false
+  /-- in such a loop: what an arrival at the head showed not to belong to the claim (registers, facts) -/
+  misfit : Option (IO.Ref (Array Nat × Array Nat)) := none
   /-- loops that the run is in and that are unrolled -/
   unroll : List (Nat × Nat) := []
   /-- how often each branch was open on this path, and the last branch that was -/
