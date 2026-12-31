@@ -211,6 +211,7 @@ def evalFacts (g : MVarId) : X (Option MVarId) := g.withContext do
   for d in ← getLCtx do
     if d.isImplementationDetail || !(← isProp d.type) then continue
     let t ← instantiateMVars d.type
+    if t.isAppOf ``Again then continue
     -- an equation of literals, which may settle a condition around it
     let settled := (t.find? fun e => e.isAppOfArity ``Eq 3 && (wordLit? e.appArg!).isSome && (wordLit? e.appFn!.appArg!).isSome).isSome
     unless settled || (t.find? isLit).isSome do continue
@@ -1281,10 +1282,10 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
   g.withContext do
     let ty ← whnfR (← instantiateMVars (← g.getType))
     -- a condition that the facts decide, or that selects a list
-    let c? := match findIte ty with
+    let c? : Option Expr := match findIte ty with
       -- not one inside what a loop has stored, which is a function of the index
       | some c => if c.hasLooseBVars && (ty.find? (·.isConstOf ``fill)).isSome then
-          (ty.find? fun t => t.isAppOfArity ``ite 5 && !(t.getArg! 1).hasLooseBVars).map (·.getArg! 1) else some c
+          (ty.find? fun (t : Expr) => t.isAppOfArity ``ite 5 && !(t.getArg! 1).hasLooseBVars).map (fun (t : Expr) => t.getArg! 1) else some c
       | none => none
     if let some c := c? then
       if !c.hasLooseBVars && !c.hasExprMVar && !ty.isAppOf ``And then
