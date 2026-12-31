@@ -303,12 +303,13 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
             was, had = row['seconds'], put_off
             t, why, o = attempt(name, theorem(mod, contract_mod, contract, 'meets', claim, tactic), end - time.time() - keep)
             put_off = name == 'meets_any' and not t and PUT_OFF in o
+            # how long the run with summaries took for this claim, if an earlier attempt has put off the same run for the stronger one
+            m = re.search(r'the run with loop summaries started after (\d+) ms', o) if had and t else None
+            need = row['seconds'] - was - int(m.group(1)) / 1000 if m else 0
+            s, w, more = None, None, {}
             if t:
-                m = re.search(r'the run with loop summaries started after (\d+) ms', o) if had else None
-                need = row['seconds'] - was - int(m.group(1)) / 1000 if m else 0
                 # Only where `conditional` was the label before: `MeetsContract` proved about an image with writable data.
                 # Both small theorems are compiled before the judge runs, in the seconds kept back, and all is judged once.
-                s, w, more = None, None, {}
                 if data and name == 'meets':
                     more = {'any_data': open_ or 'not tried'}
                     m = re.search(r'-- No startData: (.*)\.\n', module_file(out, mod).read_text())
@@ -325,19 +326,23 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
                                                           NO_ROOM if 'is false' in o or 'no allowed input' in o else NO_WITNESS)
                 if not w:
                     w, _, _ = attempt('callable', callable_text(mod, contract_mod, contract, call), seconds)
-                if had and w:
-                    # The stronger claim once more, now with loop summaries. Its run without them is behind us (`prove_contract_early` unrolls
-                    # to the end before it puts them off). This is the route that the proof above took from the start of its own summaries
-                    # on, for a stronger claim, so it needs at least that long: if less time is left it could only end at the limit, and it
-                    # is not started. What the weaker claim needs for its label is compiled by now, so a run that takes all the time costs nothing.
-                    was = row['seconds']
-                    if end - time.time() - keep >= need:
-                        t2, _, _ = attempt('meets_any', theorem(mod, contract_mod, contract, 'meets', 'MeetsContractAnyData', 'prove_contract_summaries'),
-                                           end - time.time() - keep)
-                        w2 = w if t2 and not s else attempt('callable_any', callable_text(mod, contract_mod, contract, call), seconds)[0] if t2 else None
-                        if w2:  # the stronger claim is the one to judge
+            if had and (w or not t):
+                # The stronger claim once more, now with loop summaries. Its run without them is behind us (`prove_contract_early` unrolls to the
+                # end before it puts them off). After a proof of the weaker claim this is the route that proof took from the start of its own
+                # summaries on, for a stronger claim, so it needs at least that long: if less time is left it could only end at the
+                # limit, and it is not started. What the weaker claim needs for its label is compiled by now, so a run that takes all the
+                # time costs nothing. It is also started if the weaker claim was not proved: with the start data known, that attempt may have
+                # unrolled a loop that this run summarises.
+                was = row['seconds']
+                if end - time.time() - keep >= need:
+                    t2, _, _ = attempt('meets_any', theorem(mod, contract_mod, contract, 'meets', 'MeetsContractAnyData', 'prove_contract_summaries'),
+                                       end - time.time() - keep)
+                    if t2:
+                        w2 = w if w and not s else attempt('callable_any', callable_text(mod, contract_mod, contract, call), seconds)[0]
+                        if w2 or not t:  # the stronger claim is the one to judge
                             t, name, s, w, more = t2, 'meets_any', None, w2, {}
-                    row.update(upgrade_seconds=round(row['seconds'] - was, 1), upgrade_needs=round(need, 1))
+                row.update(upgrade_seconds=round(row['seconds'] - was, 1), upgrade_needs=round(need, 1))
+            if t:
                 row['callable'] = w is not None
                 if not w:
                     return dict(row, label='inconclusive', cause=EMPTY), '\n'.join(log), f

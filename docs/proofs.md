@@ -52,7 +52,8 @@ same runs as `prove_contract`.
 What this order costs: a stronger claim that reads start data and is provable with summaries only. With the stronger claim first and all its runs in one attempt, that run could take what unrolling
 leaves of 285 s (300 s less the 15 s kept back). Now a run of about the same length for `MeetsContract` comes before it, so at most about half is left: a run with summaries of
 more than about 140 s, less when unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been
-`unconditional`; the function is still proved. `upgrade_needs` above the time that was left shows such a row. Among the development functions no row that was
+`unconditional`; `upgrade_needs` above the time that was left shows such a row. If the attempt at `MeetsContract` fails, the stronger claim still gets its summaries in the time that is
+left; if it runs into the time limit, no time is left and neither claim is proved, also where the summaries would have proved the stronger one. Among the development functions no row that was
 proved before is of this kind.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
