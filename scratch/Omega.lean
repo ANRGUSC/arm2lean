@@ -25,3 +25,18 @@ example (x0 : BitVec 32)
     (h3 : (BitVec.setWidth 64 x0).toNat = x0.toNat % 2 ^ 64) (h4 : x0.toNat < 2 ^ 32)
     (h8 : 17 ≤ x0.toNat / 2 ^ 16) :
     1114112 ≤ (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toInt.toNat := by omega
+
+-- the cases of the conditional values as implications
+example (x0 : BitVec 32)
+    (h1 : (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toInt.toNat =
+      if 2 * (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat < 2 ^ 32 then (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat else 0)
+    (h2 : (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat = (BitVec.setWidth 64 x0).toNat % 2 ^ 32)
+    (h3 : (BitVec.setWidth 64 x0).toNat = x0.toNat % 2 ^ 64) (h4 : x0.toNat < 2 ^ 32)
+    (h8 : 17 ≤ x0.toNat / 2 ^ 16)
+    (h10 : 0 ≤ x0.toInt) :
+    1114112 ≤ (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toInt.toNat := by
+  have a1 := ite_imp_pos (c := 2 * (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat < 2 ^ 32) (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat 0
+  have a2 := ite_imp_neg (c := 2 * (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat < 2 ^ 32) (BitVec.setWidth 32 (BitVec.setWidth 64 x0)).toNat 0
+  have a3 := eq_ite_pos (BitVec.toInt_eq_toNat_cond x0)
+  have a4 := eq_ite_neg (BitVec.toInt_eq_toNat_cond x0)
+  omega

@@ -414,6 +414,39 @@ theorem shr_gt {w : Nat} {x : BitVec w} {c n : Nat} (h : n < (x >>> c).toNat) : 
 theorem shr_eq {w : Nat} {x v : BitVec w} {c : Nat} (h : x >>> c = v) : x.toNat / 2 ^ c = v.toNat := by
   rw [← h, BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
 
+/-! Linear arithmetic takes a conditional value as an unknown: its two cases as implications. -/
+theorem ite_imp_pos {α : Type} {c : Prop} [Decidable c] (a b : α) : c → (if c then a else b) = a := fun h => by simp [h]
+theorem ite_imp_neg {α : Type} {c : Prop} [Decidable c] (a b : α) : ¬ c → (if c then a else b) = b := fun h => by simp [h]
+theorem eq_ite_pos {α : Type} {c : Prop} [Decidable c] {t a b : α} (h : t = if c then a else b) : c → t = a := fun hc => h.trans (by simp [hc])
+theorem eq_ite_neg {α : Type} {c : Prop} [Decidable c] {t a b : α} (h : t = if c then a else b) : ¬ c → t = b := fun hc => h.trans (by simp [hc])
+
+/-! ### A signed value against a literal: both moved by `2 ^ (w - 1)`, as numbers -/
+
+theorem tint_lt_lit {w : Nat} (hw : w ≠ 0) (x : BitVec w) (c : Int) (n : Nat) (h : c + ((2 ^ (w - 1) : Nat) : Int) = (n : Int)) :
+    (x.toInt < c) = ((x.toNat + 2 ^ (w - 1)) % 2 ^ w < n) := by
+  have e := sext_int hw x
+  generalize (x.toNat + 2 ^ (w - 1)) % 2 ^ w = a at *
+  generalize 2 ^ (w - 1) = p at *
+  apply propext; omega
+theorem tint_le_lit {w : Nat} (hw : w ≠ 0) (x : BitVec w) (c : Int) (n : Nat) (h : c + ((2 ^ (w - 1) : Nat) : Int) = (n : Int)) :
+    (x.toInt ≤ c) = ((x.toNat + 2 ^ (w - 1)) % 2 ^ w ≤ n) := by
+  have e := sext_int hw x
+  generalize (x.toNat + 2 ^ (w - 1)) % 2 ^ w = a at *
+  generalize 2 ^ (w - 1) = p at *
+  apply propext; omega
+theorem lit_lt_tint {w : Nat} (hw : w ≠ 0) (x : BitVec w) (c : Int) (n : Nat) (h : c + ((2 ^ (w - 1) : Nat) : Int) = (n : Int)) :
+    (c < x.toInt) = (n < (x.toNat + 2 ^ (w - 1)) % 2 ^ w) := by
+  have e := sext_int hw x
+  generalize (x.toNat + 2 ^ (w - 1)) % 2 ^ w = a at *
+  generalize 2 ^ (w - 1) = p at *
+  apply propext; omega
+theorem lit_le_tint {w : Nat} (hw : w ≠ 0) (x : BitVec w) (c : Int) (n : Nat) (h : c + ((2 ^ (w - 1) : Nat) : Int) = (n : Int)) :
+    (c ≤ x.toInt) = (n ≤ (x.toNat + 2 ^ (w - 1)) % 2 ^ w) := by
+  have e := sext_int hw x
+  generalize (x.toNat + 2 ^ (w - 1)) % 2 ^ w = a at *
+  generalize 2 ^ (w - 1) = p at *
+  apply propext; omega
+
 /-! ### Comparisons with literals that a bound of the term decides -/
 
 theorem le_of_lb {c L t : Nat} (hc : Nat.ble c L = true) (h : L ≤ t) : c ≤ t := Nat.le_trans (Nat.le_of_ble_eq_true hc) h

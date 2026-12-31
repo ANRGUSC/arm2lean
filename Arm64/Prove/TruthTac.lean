@@ -343,9 +343,11 @@ where
       let r ← rProp (← mkEq p q)
       TM.push { k := .cast (← mkAppM ``propext #[← mkAppM ``Iff.intro #[← mkAppM ``propext #[], ← mkAppM ``Eq.to_iff #[]]]), args := #[r], e, prop := true }
     | (``LT.lt, #[t, _, a, b]) =>
-      if ← isNat t then binN .plt a b e else if (← isBV? t).isSome then same e (← mkAppM ``LT.lt #[← toN a, ← toN b]) else throwError "order {e}"
+      if ← isNat t then binN .plt a b e else if (← isBV? t).isSome then same e (← mkAppM ``LT.lt #[← toN a, ← toN b])
+      else if (← whnfR t).isConstOf ``Int then intOrder e a b true else throwError "order {e}"
     | (``LE.le, #[t, _, a, b]) =>
-      if ← isNat t then binN .ple a b e else if (← isBV? t).isSome then same e (← mkAppM ``LE.le #[← toN a, ← toN b]) else throwError "order {e}"
+      if ← isNat t then binN .ple a b e else if (← isBV? t).isSome then same e (← mkAppM ``LE.le #[← toN a, ← toN b])
+      else if (← whnfR t).isConstOf ``Int then intOrder e a b false else throwError "order {e}"
     | (``GT.gt, #[_, _, a, b]) => same e (← mkAppM ``LT.lt #[b, a])
     | (``GE.ge, #[_, _, a, b]) => same e (← mkAppM ``LE.le #[b, a])
     | (``ite, #[_, p, inst, a, b]) => viaEq e (mkApp4 (mkConst ``itep) p a b inst)
@@ -397,6 +399,23 @@ where
   same' (e e' h : Expr) : TM Nat := do
     let r ← rProp e'
     TM.push { k := .cast h, args := #[r], e, prop := true }
+  /-- A signed value of a word against an integer literal. -/
+  intOrder (e a b : Expr) (isLt : Bool) : TM Nat := do
+    let (x, c, left) ← (match a.isAppOfArity ``BitVec.toInt 2, b.isAppOfArity ``BitVec.toInt 2, a.int?, b.int? with
+      | true, _, _, some c => pure (a.appArg!, c, true)
+      | _, true, some c, _ => pure (b.appArg!, c, false)
+      | _, _, _, _ => throwError "order {e}" : TM (Expr × Int × Bool))
+    let some w ← isBV? (← inferType x) | throwError "order {e}"
+    if w == 0 || c + 2 ^ (w - 1) < 0 then throwError "order {e}"
+    let n := (c + 2 ^ (w - 1)).toNat
+    let wE := (if left then a else b).appFn!.appArg!
+    let hw ← mkDecideProof (← mkAppM ``Ne #[wE, mkNatLit 0])
+    let intTy := mkConst ``Int
+    let nE := mkNatLit n
+    let hn := mkApp2 (mkConst ``Eq.refl [1]) intTy (← mkAppOptM ``Nat.cast #[some intTy, none, some nE])
+    let lem := match left, isLt with
+      | true, true => ``tint_lt_lit | true, false => ``tint_le_lit | false, true => ``lit_lt_tint | false, false => ``lit_le_tint
+    viaEq e (mkAppN (mkConst lem) #[wE, hw, x, if left then b else a, nE, hn])
 end
 
 /-- Value of a node: tables, the same as an expression, the proof. -/
@@ -508,8 +527,10 @@ def omegaFacts (facts : Array Expr) (goal : Expr) : MetaM (Option Expr) := do
       let new ← g.withContext do return (← getLCtx).foldl (init := []) fun l d => if known.contains d.fvarId then l else d.toExpr :: l
       g.withContext do Lean.Elab.Tactic.Omega.omega new g {}
     return some (mkAppN (← instantiateMVars m) facts)
-  catch _ =>
+  catch ex =>
     saved.restore
+    if (← IO.getEnv "A64SYNC").isSome then
+      a64Log fun _ => return s!"omega over facts: {((← ex.toMessageData.toString).replace "\n" " ").take 500}"
     return none
 
 /-- A theorem of its own. With `A64SYNC` the kernel's check is waited for and its time is logged. -/
@@ -599,6 +620,12 @@ partial def nodeFacts (st : TSt) (root : Nat) : MetaM (Array Expr) := do
     | .same =>
       out := out.push (mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e (ce 0)))
       todo := todo.push n.args[0]!
+    | .ite =>
+      -- a conditional value is an unknown for linear arithmetic: its two cases
+      if let #[α, c, inst, x, y] := n.e.getAppArgs then
+        out := out.push (mkAppN (mkConst ``ite_imp_pos) #[α, c, inst, x, y])
+        out := out.push (mkAppN (mkConst ``ite_imp_neg) #[α, c, inst, x, y])
+      todo := todo ++ n.args
     | .and =>
       if let .lit c := st.nodes[n.args[1]!]!.k then
         if let some k := log2? (c + 1) then
@@ -925,7 +952,8 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
         let mut any := false
         for s in [lhs, rhs] do
           if s.isAppOfArity ``BitVec.toInt 2 then
-            facts := facts.push (← mkAppM ``BitVec.toInt_eq_toNat_cond #[s.appArg!])
+            let d ← mkAppM ``BitVec.toInt_eq_toNat_cond #[s.appArg!]
+            facts := (facts.push (← mkAppM ``eq_ite_pos #[d])).push (← mkAppM ``eq_ite_neg #[d])
             any := true
         if any then facts := facts.push h
         continue
