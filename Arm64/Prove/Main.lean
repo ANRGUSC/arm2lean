@@ -1998,19 +1998,22 @@ def a64Run (mode : RunMode) : TacticM Unit := do
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
-      if mode == .early && anyData && (← startRead.get) && !(← dueFired.get) then
-        -- The claim for any start data, and the run has read such data: whatever it read is in the way of most paths, with summaries
-        -- or without. The caller tries the claim with the start data of the image first, and this claim with summaries after that.
-        -- But only when unrolling has failed: a run that the rule for later loops stopped may still prove the claim without that rule,
-        -- and the caller has no other attempt that unrolls.
-        -- Not when `summaryDue` stopped the run: then nothing has failed yet, and this claim needs its summaries whatever the start data is.
-        let putOff {α} (ex : Exception) : TacticM α := throwError "{ex.toMessageData}\n{startNote}"
-        if ← laterFired.get then
-          try unrollAll ex { noLater := true } catch ex => putOff ex
-        else putOff ex
-      else
+      let summaries (ex : Exception) : TacticM (Unit × ES) := do
         again.set (some ((← IO.monoMsNow) - t0))
-        try restart "with loop summaries" ex { summ := true } catch ex => do
+        restart "with loop summaries" ex { summ := true }
+      if mode == .early && anyData && (← startRead.get) then
+        -- The claim for any start data, and the run has read such data. If unrolling has failed, whatever it read is in the way of most paths,
+        -- with summaries or without. The caller tries the claim with the start data of the image first, and this claim with summaries after
+        -- that. A run that the rule for later loops stopped has not failed yet: it may still prove the claim without that rule, and the
+        -- caller has no other attempt that unrolls. Nor has a run failed that `summaryDue` stopped, the first one or that second one: a loop
+        -- is too long to unroll, so this claim needs its summaries whatever the start data is, and they follow at once.
+        let next (ex : Exception) : TacticM (Unit × ES) := do
+          if ← dueFired.get then summaries ex else throwError "{ex.toMessageData}\n{startNote}"
+        if ← pure !(← dueFired.get) <&&> laterFired.get then
+          try unrollAll ex { noLater := true } catch ex => next ex
+        else next ex
+      else
+        try summaries ex catch ex => do
           -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
           unless ← laterFired.get do throw ex
           unrollAll ex { noLater := true }

@@ -1,4 +1,4 @@
-/* Three functions with a writable global and a loop over a buffer of any length, for tests/test_prove.py (order of the attempts). Built with
+/* Four functions with a writable global and a loop over a buffer of any length, for tests/test_prove.py (order of the attempts). Built with
    clang -Os -ffreestanding -fno-builtin -ffunction-sections -mgeneral-regs-only --target=aarch64-unknown-none-elf -c order.c -o order.o
    ld.lld -static --gc-sections --build-id=none -z max-page-size=4096 -T bench/image.ld -e NAME -u NAME order.o -o NAME.elf */
 unsigned char mask = 0x33;
@@ -17,4 +17,13 @@ void veil_reset(unsigned char *p, unsigned long n) {
 void veil_peek(unsigned char *p, unsigned long n) {
     (void)*(volatile unsigned char *)&mask;
     for (unsigned long i = 0; i < n; i++) p[i] ^= 0x66;
+}
+/* reads `mask` and does not use it, then two loops over one length of at most 48, then a loop of any length: the rule for later loops stops the first run,
+   and without that rule the last loop is too long to unroll */
+void veil_third(unsigned char *p, unsigned long n, unsigned char *q, unsigned long m) {
+    volatile unsigned char mid[48];
+    (void)*(volatile unsigned char *)&mask;
+    for (unsigned long i = 0; i < n; i++) mid[i] = p[i];
+    for (unsigned long i = 0; i < n; i++) p[i] = mid[i] ^ 0x21;
+    for (unsigned long i = 0; i < m; i++) q[i] ^= 0x66;
 }

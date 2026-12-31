@@ -286,28 +286,22 @@ macro (priority := high) "decide" "+kernel" : tactic => `(tactic| exact trivial)
         self.assertEqual(check_image.check(text.replace(whole.group(0), ''), raw), good)
         self.assertEqual(check_image.check(text + 'def startData : List Chunk := []\n', raw), check_image.START)
 
-    def run_tool(self, elf, sig, contract, name, before=None):
-        """The tool on one function. `before`: Python lines that run first in the same process, with `core` imported."""
+    def run_tool(self, elf, sig, contract, name):
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t)
             (t / 's.json').write_text(sig)
             (t / 'c.lean').write_text(contract)
-            start = ["-m", "tools.prove"]
-            if before:
-                start = ["-c", f"import runpy\nfrom tools.prove import core\n{before}\nrunpy.run_module('tools.prove', run_name='__main__')"]
-            r = subprocess.run([sys.executable, *start, '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+            r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
                                 '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
             last = r.stdout.strip().split('\n')[-1]
             return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
 
     def test_order_of_the_attempts(self):
-        """Three functions with a writable global and a loop over a buffer (tests/fixtures/order). `veil` reads the global, so its claim for any start
-        data is false. `veil_reset` sets the global first, `veil_peek` reads it and does not use it: true for any start data.
-        Buffers of any length: the loop is too long to unroll, so the first attempt goes on with its summaries at once and puts nothing off.
-        Buffers of up to 8 bytes: unrolling `veil` fails, the first attempt puts its summaries off, the claim with the start data is
-        proved, and the run that was put off fails. A wrong constant is not proved in any order.
-        The last part makes every first attempt put its summaries off, to have both ends of the run that was put off: it fails for `veil`
-        (label `start-data`), and for `veil_peek` it proves the stronger claim, and that one gives the label."""
+        """Three functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
+        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved (label
+        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. `veil_peek` reads
+        the global and does not use it: the run that was put off proves the stronger claim, and that one gives the label. A wrong constant is not
+        proved in either order."""
         sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
         text = """import CC2Lean
 open CC2Lean
@@ -322,22 +316,48 @@ def contract : Contract := ⟨pre, post⟩
 theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
 end veil
 """
-        short = text.replace('decide (n.toNat = p.length)', 'decide (n.toNat = p.length ∧ p.length ≤ 8)')
-        self.assertNotEqual(short, text)
-        off = f"""was = core.theorem
-core.theorem = lambda *a: was(*a[:-1], 'fail "{core.PUT_OFF}"' if a[-1] == 'prove_contract_early' else a[-1])"""
-        no = ('contradicted', 'inconclusive')
-        for name, const, want, put_off, text, before in (
-                ('veil', '0x33', ('start-data',), False, text, None), ('veil_reset', '0x55', ('unconditional',), False, text, None),
-                ('veil_peek', '0x66', ('unconditional',), False, text, None), ('veil', '0x34', no, False, text, None),
-                ('veil', '0x33', ('start-data',), True, short, None), ('veil_peek', '0x66', ('unconditional',), False, short, None),
-                ('veil', '0x34', no, True, short, None),
-                ('veil', '0x33', ('start-data',), True, text, off), ('veil_peek', '0x66', ('unconditional',), True, text, off),
-                ('veil', '0x34', no, True, text, off)):
-            with self.subTest(name=name, const=const, short=text is short, forced=bool(before)):
-                row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract', before)
+        for name, const, want, put_off in (('veil', '0x33', ('start-data',), True), ('veil_reset', '0x55', ('unconditional',), False),
+                                           ('veil_peek', '0x66', ('unconditional',), True),
+                                           ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
+            with self.subTest(name=name, const=const):
+                row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')
                 self.assertIn(row['label'], want, out)
                 self.assertEqual(('upgrade_seconds' in row, core.PUT_OFF in out), (put_off, put_off), out)
+
+    def test_summaries_that_do_not_wait(self):
+        """A claim for any start data that needs loop summaries because a loop is too long to unroll, not because unrolling has failed: the summaries
+        follow in the same attempt, also when start data was read. The contracts say something about lengths only, so that no path fails before.
+        `veil` has one loop. In `veil_third` the rule for later loops stops the first run, and the third loop stops the run without that rule."""
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | PRE
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.regions, o.regions with
+  | POST
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨WITNESS, by decide⟩
+end veil
+"""
+        region, count = '{"kind": "region", "mode": "inout"}', '{"kind": "u64"}'
+        one = ('[n], [p] => decide (n.toNat = p.length)', "[p], [p'] => decide (p'.length = p.length)", '⟨[2], [[1, 2]]⟩')
+        three = ('[n, m], [p, q] => decide (n.toNat ≤ 48) && decide (n.toNat = p.length) && decide (m.toNat = q.length)',
+                 "[p, q], [p', q'] => decide (p'.length = p.length) && decide (q'.length = q.length)", '⟨[1, 1], [[1], [2]]⟩')
+        for name, params, parts in (('veil', (region, count), one), ('veil_third', (region, count, region, count), three)):
+            sig = '{"params": [%s], "returns": "void"}' % ', '.join(params)
+            good = text
+            for k, v in zip(('PRE', 'POST', 'WITNESS'), parts):
+                good = good.replace(k, v)
+            wrong = good.replace("p'.length = p.length", "p'.length = p.length + 1")
+            self.assertNotEqual(good, wrong)
+            for contract, want in ((good, ('unconditional',)), (wrong, ('contradicted', 'inconclusive'))):
+                with self.subTest(name=name, good=contract is good):
+                    row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, contract, 'veil.contract')
+                    self.assertIn(row['label'], want, out)
+                    if contract is good:
+                        self.assertEqual((row['claim'], 'upgrade_seconds' in row, core.PUT_OFF in out), ('meets any data', False, False), out)
 
     def test_loops_in_a_row(self):
         """`relay_bytes` copies up to 48 bytes into a buffer and from there to its result. Unrolled, each length is a path with a second loop of
