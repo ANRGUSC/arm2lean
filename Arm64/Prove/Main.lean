@@ -377,8 +377,18 @@ def refuteFacts (full : Bool := true) : Y (Option Expr) := do
   let small ← smallBounds
   for x in hyps.toList.reverse.take 4 do
     let t ← instantiateMVars (← inferType x)
-    if let some h ← truthProve (mkNot t) (hyps.filter (· != x)) (boundOf small) 14 true then return some (mkApp h x)
-  if full then omegaProve (mkConst ``False) else return none
+    if let some h ← truthProve (mkNot t) (hyps.filter (· != x)) (boundOf small) 14 true then
+      checkK s!"contradiction by a truth table with {← ppExpr t}" (mkApp h x)
+      return some (mkApp h x)
+  if full then
+    let h? ← omegaProve (mkConst ``False)
+    if let some h := h? then
+      if (← IO.getEnv "A64K").isSome then
+        let facts ← (← getLCtx).decls.toList.reduceOption.filterMapM fun d => do
+          return if d.isImplementationDetail || !(h.containsFVar d.fvarId) || !(← isProp d.type) then none else some (toString (← ppExpr d.type))
+        checkK s!"contradiction by arithmetic from {facts}" h
+    return h?
+  else return none
 
 /-- Split a goal as the failed step asks. Empty array: no split possible. -/
 def splitFor (g : MVarId) (wt : Want) : X (Option (Array MVarId)) := g.withContext do
