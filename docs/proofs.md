@@ -25,7 +25,8 @@ compares it with the section headers and the load segments, and no hand takes pa
   reaches), so it is the stronger theorem; its premise differs from function to function, which is why it is not the class.
 - A `start-data` row also needs `CallableStartData image startData signature contract`: some allowed input fits into memory beside the image
   and beside all start data, so an entry state that meets every premise exists (`CallableStartData.entry`). A placement with a region on a
-  writable byte that the function never reaches is outside the theorem.
+  writable byte that the function never reaches is outside the theorem. The input is the one the driver was given (every cohort row: the
+  smallest of the frozen samples at its addresses; `--witness`), checked by the kernel, or else one that Lean finds at the edges of the types.
 - What the theorem covers: a call in a state where the image's writable memory is as the ELF sets it. It says nothing about other start
   states. Nothing shows that a caller is in such a state, and a function that changes this memory (a counter, an allocator) leaves the
   premise false for its next call.
@@ -35,7 +36,8 @@ compares it with the section headers and the load segments, and no hand takes pa
   initialised data from the middle of a section stays `conditional`, with `start` = "time limit".
 - Anything else stays `conditional` and is never counted. The row says why in `not_start_data` and `start`: a reached range holds bytes
   outside the writable sections (padding between two sections that the importer joined into one range), no input was shown to fit, the
-  ELF has no usable list (a thread-local, unloaded or overlapping writable section), or the small theorems ran out of time.
+  ELF has no usable list (a thread-local, unloaded or overlapping writable section), the small theorems ran out of time, or Lean refused
+  the witness for another reason (that would be a fault of the tool, and the row says so instead of "no input").
 - Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
   whether it holds.
 
