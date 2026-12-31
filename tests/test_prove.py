@@ -484,6 +484,30 @@ end veil
             rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
             self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
 
+    def test_sorted_runs(self):
+        """`tier_small` and `layer_label` state their result by a sorted list of runs (both are examples and prove). A list with one wrong value, one start
+        that is off by one, or a wrong result outside the list is refused; the list stays sorted each time, so it is the comparison with the table that refuses.
+        `valve_frame` has a true contract that the rule doesn't cover (docs/proofs.md, Limits): one entry for eight inputs, and bytes that also hold input bits."""
+        def run(name, folder, text):
+            with tempfile.TemporaryDirectory() as t:
+                c = pathlib.Path(t) / 'c.lean'
+                c.write_text(text)
+                elf = (EX / 'elf' if folder == EX else folder) / f'{name}.elf'
+                sig = (EX / 'contracts' if folder == EX else folder) / f'{name}.json'
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', sig, '--contract', c,
+                                    '--name', f'{name}.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                last = r.stdout.strip().split('\n')[-1]
+                self.assertEqual((r.returncode, json.loads(last[:last.rindex('}') + 1])['label']), (1, 'inconclusive'), r.stdout + r.stderr)
+        for name, what, old, new in [('tier_small', 'a value', '(18706, 6)', '(18706, 7)'), ('tier_small', 'a start', '(14291, 0)', '(14292, 0)'),
+                                     ('layer_label', 'outside', 'else [45, 45]', 'else [45, 46]')]:
+            with self.subTest(name, wrong=what):
+                good = (EX / f'contracts/{name}.lean').read_text()
+                self.assertEqual(good.count(old), 1)
+                run(name, EX, good.replace(old, new))
+        with self.subTest('valve_frame, not covered'):
+            folder = ROOT / 'tests/fixtures/runs'
+            run('valve_frame', folder, (folder / 'valve_frame.lean').read_text())
+
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertIsNone(core.compile_module(pathlib.Path(t), 'M', 'def x := 1\n', 60)[3])
