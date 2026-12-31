@@ -28,7 +28,6 @@ void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k 
 
 /* tables with more entries than a proof can go through one by one (tables.h is written by tables.py):
    a long table at a 14-bit index, and a table in two stages at a 16-bit code (piece numbers; a piece has 64 entries and takes 80) */
-struct watch { uint32_t rate; int16_t crew; uint16_t number; };
 #include "tables.h"
 uint32_t shade_of(uint32_t level) { return level < 16384 ? shade_tab[level] : 255; }
 uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code >> 6] * 80 + (code & 63)] : 7; }
@@ -36,12 +35,32 @@ uint32_t tier_of(uint32_t code) { return code < 65536 ? tier_leaf[tier_root[code
 uint32_t grade_of(int32_t points) { return points < 0 ? 0 : points >> 12 ? 9 : grade_tab[points]; }
 /* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
 void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }
+/* two loops in a row over one length of at most 48: the second reads what the first has left on the stack */
+void relay_bytes(uint8_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[48];
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = (uint8_t)(mid[i] ^ 0x0f);
+}
+/* the same with words in the second loop, up to 12: a summary of that loop does not reach the contract yet, so the proof unrolls after all */
+void spread_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[12];
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i];
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i];
+}
+/* two loops of that kind, up to 11 bytes, after a look at a global whose value is not used: true whatever the global holds, and proved by unrolling */
+uint8_t noted = 0x21;
+void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
+    volatile uint8_t mid[11];
+    (void)*(volatile uint8_t *)&noted;
+    for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)(from[i] ^ 0x18);
+    for (uint32_t i = 0; i < len; i++) to[i] = mid[i] | 0x100u;
+}
 /* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
-/* the four letters of the crew that keeps watch at a second of the day: a table in two stages gives a record, a signed field of the record
-   picks the letters; any other time is written as crew 0 */
-static const uint8_t crew_letters[13][4] = {"dark", "alma", "bert", "cleo", "dina", "egon", "fern", "gail", "hugo", "iris", "jona", "kurt", "lena"};
-void watch_tag(uint32_t second, uint8_t *tag) {
-  int crew = second >= 86400 ? 0 : watch_rec[watch_leaf[watch_root[second / 32] * 36 + second % 32]].crew;
-  for (int i = 3; i >= 0; i--) tag[i] = crew_letters[crew][i];
-}
+/* the fare at a bus stop below 1008: 63 streets with 16 stops each, a record for each street whose signed field picks the fare */
+#define STREET(k) {6000 + 40 * (k), (k) * 5 % 16, 1950 + (k)}
+#define STREETS(k) STREET(k), STREET(k + 1), STREET(k + 2), STREET(k + 3), STREET(k + 4), STREET(k + 5), STREET(k + 6)
+static const struct { uint32_t length; int16_t line; uint16_t year; } streets[63] = {
+  STREETS(0), STREETS(7), STREETS(14), STREETS(21), STREETS(28), STREETS(35), STREETS(42), STREETS(49), STREETS(56)};
+static const uint16_t line_fare[16] = {180, 215, 250, 285, 320, 355, 390, 425, 460, 495, 530, 565, 600, 635, 670, 705};
+uint32_t stop_fare(uint32_t stop) { return line_fare[streets[stop >> 4].line] + (stop > 999 ? 50 : 0); }

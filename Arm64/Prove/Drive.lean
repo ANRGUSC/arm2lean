@@ -1565,6 +1565,7 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
     if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
+    if isStartData f then startRead.set true
     if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0
     if let some b := natLit? off then
       if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
@@ -1750,7 +1751,21 @@ def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) 
     let (``HAdd.hAdd, #[_, _, _, _, i, kE]) := addr.getAppFnArgs | continue
     let some k := wordLit? kE | continue
     let iN ← mkAppM ``BitVec.toNat #[i]
-    let lt (n : Nat) : Y (Option Expr) := do omegaProve (← mkAppM ``LT.lt #[iN, mkNatLit n])
+    let allLe (cnt : Nat) (le : Expr → MetaM Expr) : Y Expr := do
+      let pB ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← le e)
+      let Q ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← mkEq (← le e) (mkConst ``true))
+      uptoParts Q cnt 1024 fun j0 m => do
+        let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
+        let hc ← auxThm "largest entry" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl
+        return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
+    -- first by one lemma for each operation: the kernel checks that at once, but not every proof of the general search (an index that is a
+    -- multiple of an entry of another table)
+    let upper? ← numberUpper iN
+    let lt (n : Nat) : Y (Option Expr) := do
+      let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
+      if let some (u, hu) := upper? then
+        if u < n then return some (mkExpectedPropHint (mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkNatLit n, hu, boolRfl]) ltE)
+      omegaProve ltE
     let far := tableRoom img k sz.bytes
     -- the least number of bytes that holds every index: first by powers of two, then by halves
     let mut lo := 0; let mut best : Option (Nat × Expr) := none
@@ -1769,17 +1784,6 @@ def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) 
       | some h => hi := mid; hp := h
       | none => lo := mid
     let n := hi
-    let hs ← if sz.bytes == 1 then mkAppM ``Nat.mod_one #[iN] else do
-      let some h ← omegaProve (← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)) | continue
-      pure h
-    let B := (List.range (n / sz.bytes)).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (e * sz.bytes + k))).toNat) 0
-    let allLe (cnt : Nat) (le : Expr → MetaM Expr) : Y Expr := do
-      let pB ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← le e)
-      let Q ← withLocalDeclD `e (mkConst ``Nat) fun e => do mkLambdaFVars #[e] (← mkEq (← le e) (mkConst ``true))
-      uptoParts Q cnt 1024 fun j0 m => do
-        let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
-        let hc ← auxThm "largest entry" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl
-        return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
     if strided then
       -- a table of records may hold small values at the one place of a record that the index reaches
       let some (g, r, hr) ← numberStride iN sz.bytes | continue
@@ -1794,9 +1798,15 @@ def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) 
         return mkApp2 (mkConst ``Nat.ble) (mkApp3 (mkConst ``rdP) TE (← mkAdd (← mkMul (mkRawNatLit g) e) (mkRawNatLit r)) szB) (mkNatLit B)
       let fact ← mkAppM ``LE.le #[tN, mkNatLit B]
       let proof := mkAppN (mkConst ``packed_le_step) #[imgE, kE, mkRawNatLit len, TE, hP, szE, i, mkRawNatLit n, mkRawNatLit g, mkRawNatLit r, mkRawNatLit cnt,
-        mkNatLit B, hp, hr, boolRfl, boolRfl, hAll]
+        mkNatLit B, mkExpectedPropHint hp (← mkAppM ``LT.lt #[iN, mkRawNatLit n]), hr, boolRfl, boolRfl, hAll]
       out := out.push (fact, mkExpectedPropHint proof fact)
       continue
+    let hs ← if sz.bytes == 1 then mkAppM ``Nat.mod_one #[iN] else do
+      let hsE ← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)
+      if let some h ← numberFact iN hsE then pure h else
+      let some h ← omegaProve hsE | continue
+      pure h
+    let B := (List.range (n / sz.bytes)).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (e * sz.bytes + k))).toNat) 0
     -- no news if the largest entry fills the width
     if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
     -- the entries as one number, read by the kernel a stretch at a time: a read through the image would cost it
@@ -2016,10 +2026,11 @@ where
       let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) attempt
       if let some r := r? then return r
     -- the same with the entries at the stride of the index only
-    let more ← tableBounds A (strided := true)
-    unless more.isEmpty do
-      let r? ← (bounds ++ more).foldr (fun (fact, proof) k => withFact fact proof k) attempt
-      if let some r := r? then return r
+    let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) (do
+      let more ← tableBounds A (strided := true)
+      if more.isEmpty then return none
+      more.foldr (fun (fact, proof) k => withFact fact proof k) attempt)
+    if let some r := r? then return r
     want (.vars vs) m!"table load from {A}"
   codeLoad (nm : List (Name × Expr)) (A pA : Expr) (sz : Size) : Y Expr := do
     let some a := wordLit? A | tableLoad nm A pA sz
