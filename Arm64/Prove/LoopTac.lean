@@ -484,7 +484,7 @@ inductive Head where
 def startLoop (g : MVarId) (w : WPv) (h : Nat) : X Head := g.withContext do
   unless w.r.isAppOfArity ``regs 33 do return .none
   let some (last, len) ← lastBranch? h | return .none
-  if (← get).unroll.contains (h, last) || (← get).hopeless.contains h then return .none
+  if (← get).unroll.contains (h, last) || (← get).hopeless.count h ≥ 3 then return .none
   loopStat.modify fun s => { s with trials := s.trials + 1 }
   let t0 ← IO.monoMsNow
   let (p?, split?) ← planLoop w h last len

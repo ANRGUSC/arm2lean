@@ -70,7 +70,7 @@ structure ES where
   /-- how often each branch was open on this path, and the last branch that was -/
   opens : Std.HashMap Nat Nat := {}
   due : Option Nat := none
-  /-- heads of loops for which a trial run on this path has failed -/
+  /-- heads of loops for which a trial run on this path has failed, once for each time -/
   hopeless : List Nat := []
   /-- loops on this path that have a summary and are unrolled: a branch in each, and the bound on its iterations -/
   passed : List (Nat × Nat) := []
