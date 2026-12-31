@@ -1980,15 +1980,16 @@ where
       pure h
     -- the bytes of the image from there on, if they are few
     let some room := (List.range 16385).find? fun j => j == 16384 || j % sz.bytes == 0 && !codeHas img (BitVec.ofNat 64 (j + k)) sz.bytes | throwError "table"
-    let attempt : Y (Option Expr) := do
+    -- `parts`: with the bounds of the parts of the index and for long tables; `search`: with linear arithmetic for short ones
+    let attempt (parts search : Bool) : Y (Option Expr) := do
       -- the bound of the index from the bounds of its parts, by lemmas, if that is enough for some length
-      let upper? ← numberUpper iN
+      let upper? ← if parts then numberUpper iN else pure none
       for n in ([64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384].filter (· < room)) ++ [room] do
         let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
         let some hi ← (do
           if let some (u, hu) := upper? then
             if u < n then return some (mkExpectedPropHint (mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkNatLit n, hu, boolRfl]) ltE)
-          omegaProve ltE : Y (Option Expr)) | continue
+          if search then omegaProve ltE else return none : Y (Option Expr)) | continue
         let hk ← withLocalDeclD `j (mkConst ``Nat) fun j => do
           let at_ ← mkAppM ``HAdd.hAdd #[mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 64) j, kE]
           let c1 ← mkEq (mkApp3 (mkConst ``codeHas) (← read).imgE at_ bytesE) (mkConst ``true)
@@ -2000,7 +2001,7 @@ where
           else decideK hk
         return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
       -- a longer table: its entries are enumerated without `decide`
-      if room == 16384 then
+      if parts && room == 16384 then
         let far := tableRoom img k sz.bytes
         for n in ([32768, 65536, 131072, 262144, 524288].filter (· < far)) ++ [far] do
           -- first from the bounds of the parts of the index and from its equations alone: proofs whose every step the kernel checks
@@ -2019,11 +2020,17 @@ where
           let hk := mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl]
           return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
       return none
-    if let some r ← attempt then return r
+    -- linear arithmetic first, then a split of the inputs into cases. Bounds from the parts of the index and from the entries of tables only
+    -- where both have failed: the caller runs the step again with `tabLong`.
+    unless (← getThe ES).tabLong do
+      if let some r ← attempt false true then return r
+      modifyThe ES fun s => { s with tabOpen := some vs }
+      want (.vars vs) m!"table load from {A}"
+    if let some r ← attempt true false then return r
     -- the index holds a value of another table: that value is at most the largest entry of its table
     let bounds ← tableBounds A
     unless bounds.isEmpty do
-      let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) attempt
+      let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) (attempt true true)
       if let some r := r? then return r
     -- the same with the entries at the stride of the index only
     let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) (do
