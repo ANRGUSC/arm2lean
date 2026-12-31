@@ -9,7 +9,7 @@ ROOT = D.parents[1]
 RUST = {'hex_value', 'saturating_sub', 'round_up8', 'bit_length', 'swap_ends'}
 
 
-OWN_FILE = {'tier_small', 'tier_staged', 'tier_bytes', 'ctl_small', 'ctl_mask'}   # one C file each
+OWN_FILE = {'tier_small', 'tier_staged', 'layer_label', 'ctl_small', 'ctl_mask'}   # one C file each
 
 
 def build(name, tmp):

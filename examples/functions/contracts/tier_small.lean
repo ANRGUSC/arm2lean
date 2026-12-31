@@ -28,8 +28,8 @@ def runs : List (Nat × Nat) := [
   (30544, 7), (31274, 6), (31690, 4), (32346, 3), (33217, 6), (33533, 0), (34074, 1), (34593, 3), (34597, 5), (34623, 6), (34625, 7), (34644, 5),
   (35113, 7), (35136, 5), (37117, 1), (37123, 0), (37128, 2), (37136, 0), (37141, 2), (37143, 5), (37144, 7), (37145, 4), (37156, 5), (37167, 7),
   (38711, 1), (39675, 6), (39694, 4), (39709, 0), (39711, 2), (39718, 6), (39721, 0), (40510, 7), (40565, 3), (40705, 5), (41041, 0), (41144, 1)]
-/-- The value of the last run that starts at or before `x`, `6` before the first one. -/
-def value (x : Nat) : Nat := runs.foldl (fun acc r => if r.1 ≤ x then r.2 else acc) 6
+/-- The value of the last run that starts at or before `x`, looked for from the top; 6 if there is none. -/
+def value (x : Nat) : Nat := ((runs.reverse.find? (fun r => decide (r.1 ≤ x))).map Prod.snd).getD 6
 def result (x : Int) : Nat := if 0 ≤ x ∧ x ≤ 41299 then value x.toNat else 6
 def pre (i : In) : Bool := match i.scalars, i.regions with
   | [_], [] => true

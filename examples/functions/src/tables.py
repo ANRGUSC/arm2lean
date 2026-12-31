@@ -6,7 +6,14 @@
 shade_tab: one byte for each of 16384 levels, the square of the level scaled to a byte.
 tier_root, tier_leaf: a table in two stages for 65536 codes. tier_root gives the number of one of 101 pieces of 64 entries for
 each stretch of 64 codes, the low six bits of the code pick the entry in the piece. A piece takes 80 entries, the last 16 are unused.
-grade_tab: the grade (1 to 4) of 0 to 4095 points, by three thresholds."""
+grade_tab: the grade (1 to 4) of 0 to 4095 points, by three thresholds.
+
+    python3 examples/functions/src/tables.py core > examples/functions/src/layer_label.c
+
+a source file of its own: the kind of rock (10 to 62) at each of 100000 millimetres of a drill core with 400 layers (`LAYERS`).
+
+    python3 examples/functions/src/tables.py layers     prints the list of layers as the contract of layer_label has it"""
+import sys
 
 
 def rows(name, ctype, values, per=24):
@@ -20,6 +27,23 @@ def piece(s):
     return s % 128 if s % 128 < 100 else 100
 
 
+LAYERS = [(250 * j + 13 * j % 97 if j else 0, 10 + 7 * j % 53) for j in range(400)]   # top in millimetres, kind of rock
+if sys.argv[1:] == ['layers']:
+    for i in range(0, 400, 10):
+        print('  ' + ', '.join(f'({a}, {c})' for a, c in LAYERS[i:i + 10]) + (',' if i < 390 else ''))
+    sys.exit()
+if sys.argv[1:] == ['core']:
+    print('/* written by tables.py core, do not edit */\n#include <stdint.h>')
+    ends = [top for top, _ in LAYERS[1:]] + [100000]
+    print(rows('core_rock', 'uint8_t', [kind for (top, kind), end in zip(LAYERS, ends) for _ in range(top, end)], 60))
+    print("""/* the kind of rock at a depth in millimetres as two digits, "--" below the end of the core */
+void layer_label(uint32_t depth, uint8_t *digits) {
+  if (depth >= 100000) { digits[0] = digits[1] = '-'; return; }
+  uint8_t kind = core_rock[depth];
+  digits[1] = '0' + kind % 10;
+  digits[0] = '0' + kind / 10;
+}""")
+    sys.exit()
 print('/* written by tables.py, do not edit */')
 print(rows('shade_tab', 'uint8_t', [i * i >> 20 for i in range(16384)]))
 print(rows('tier_root', 'uint8_t', [piece(s) for s in range(1024)]))
