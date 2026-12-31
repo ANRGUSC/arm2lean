@@ -1980,30 +1980,38 @@ def a64Run (mode : RunMode) : TacticM Unit := do
     let saved ← Meta.saveState
     let anyData := ((← getLCtx).findFromUserName? `fD).isSome
     let again ← IO.mkRef (none : Option Nat)
+    -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
+    let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
+      a64Log fun _ => return s!"{note}, since: {← ex.toMessageData.toString}"
+      cx.failed.modify (·.or (some ex))
+      saved.restore
+      let cx ← unsafe mkCx imgE
+      ((runAll finish g).run cx).run s
+    -- the run as it was before the rule for later loops (`LoopLater.lean`)
+    let unrollAll := restart "without loop summaries and without the rule for later loops"
     let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
      try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
-      -- The claim for any start data, and the run has read such data: whatever it read is in the way of most paths, with summaries
-      -- or without. The caller tries the claim with the start data of the image first, and this claim with summaries after that.
       if mode == .early && anyData && (← startRead.get) then
-        throwError "{ex.toMessageData}\n{startNote}"
-      a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
-      -- threads of the first run stop at their next step
-      cx.failed.modify (·.or (some ex))
-      saved.restore
-      again.set (some ((← IO.monoMsNow) - t0))
-      let cx ← unsafe mkCx imgE
-      try ((runAll finish g).run cx).run { summ := true } catch ex => do
-        -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
-        unless ← laterFired.get do throw ex
-        a64Log fun _ => return s!"without loop summaries and without the rule for later loops, since: {← ex.toMessageData.toString}"
-        cx.failed.modify (·.or (some ex))
-        saved.restore
-        let cx ← unsafe mkCx imgE
-        ((runAll finish g).run cx).run { noLater := true }
+        -- The claim for any start data, and the run has read such data: whatever it read is in the way of most paths, with summaries
+        -- or without. The caller tries the claim with the start data of the image first, and this claim with summaries after that.
+        -- But only when unrolling has failed: a run that the rule for later loops stopped may still prove the claim without that rule,
+        -- and the caller has no other attempt that unrolls.
+        let putOff {α} (ex : Exception) : TacticM α := throwError "{ex.toMessageData}\n{startNote}"
+        if ← laterFired.get then
+          try unrollAll ex { noLater := true } catch ex => putOff ex
+        else putOff ex
+      else
+        again.set (some ((← IO.monoMsNow) - t0))
+        try restart "with loop summaries" ex { summ := true } catch ex => do
+          -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
+          unless ← laterFired.get do throw ex
+          unrollAll ex { noLater := true }
     let ls ← loopStat.get
-    logInfo m!"loops: {ls.used.length} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
+    -- summaries of a run that failed are not in the proof, and a run that unrolls has none
+    let used := if st.summ then ls.used.length else 0
+    logInfo m!"loops: {used} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
     -- for a caller that wants to know how long the same run would take for another claim
     if let some ms ← again.get then logInfo m!"the run with loop summaries started after {ms} ms"
     let t1 ← IO.monoMsNow
