@@ -460,6 +460,51 @@ end veil
         row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
         self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
 
+    def test_rounds(self):
+        """The run by rounds is for a recursive precondition and a loop, and nothing else, and it comes after the proof without rounds."""
+        kind, by = 'recursive precondition and a loop', 'proved by rounds'
+        def example(name, text=None):
+            return self.run_tool(EX / f'elf/{name}.elf', (EX / f'contracts/{name}.json').read_text(),
+                                 text or (EX / f'contracts/{name}.lean').read_text(), f'{name}.contract')
+        with self.subTest('of this kind, and too much without rounds'):
+            row, out = example('first_digit')
+            self.assertEqual((row['label'], kind in out, by in out), ('unconditional', True, True), out)
+        for name in ('first_used', 'halvings', 'low_ones'):
+            with self.subTest('of this kind, and proved without rounds', name=name):
+                row, out = example(name)
+                self.assertEqual((row['label'], kind in out, by in out), ('unconditional', True, False), out)
+        with self.subTest('a loop, but no recursion'):
+            row, out = example('sum8')
+            self.assertEqual((row['label'], kind in out), ('unconditional', False), out)
+        with self.subTest('recursion, but no loop'):
+            text = (EX / 'contracts/clamp_u32.lean').read_text()
+            new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace('lo.toNat ≤ hi.toNat', 'lo.toNat ≤ hi.toNat && down 3')
+            self.assertEqual(new.count('down'), 3)
+            row, out = example('clamp_u32', new)
+            self.assertEqual((row['label'], kind in out), ('unconditional', False), out)
+
+    def test_rounds_refuse(self):
+        """Contracts of `first_digit` that are wrong, by rounds alone (`prove_contract_rounds`): the true one is proved that way."""
+        text = (EX / 'contracts/first_digit.lean').read_text()
+        sig = json.loads((EX / 'contracts/first_digit.json').read_text())
+        def refused(text):
+            with tempfile.TemporaryDirectory() as t:
+                t = pathlib.Path(t)
+                (t / 'c.lean').write_text(text)
+                core.prepare(t, EX / 'elf/first_digit.elf', sig, t / 'c.lean', 'Proof.Image', 'Proof.Contract')
+                out, _, _, why = core.compile_module(t, 'Proof.Image_meets', core.theorem('Proof.Image', 'Proof.Contract', 'first_digit.contract',
+                                                                                          tactic='prove_contract_rounds'), 120)
+                return why == 'error' and 'error:' in out or (False if why is None else why)
+        self.assertIs(refused(text), False)
+        for what, old, new in (('another mark', '97 + 2 * digit', '97 + 2 * digit + digit / 9'),
+                               ('one round more than the precondition promises', '== 16 && (lead 6', '== 16 && (lead 7'),
+                               ('no carry between the words', '10 * f.upper + 10 * f.lower / 2 ^ 64', '10 * f.upper'),
+                               ('the state one round early', 'some (tens f / 2 ^ 64, rest f)', 'some (tens f / 2 ^ 64, f)')):
+            with self.subTest(what):
+                wrong = text.replace(old, new)
+                self.assertNotEqual(wrong, text)
+                self.assertIs(refused(wrong), True)
+
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
         is wrong for one entry, and when the index can pass the end of the table."""

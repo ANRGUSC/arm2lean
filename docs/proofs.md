@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 27 example functions
+python3 examples/functions/run.py                    # all 31 example functions
 ```
 
 ## How it works
@@ -146,6 +146,19 @@ python3 examples/functions/run.py                    # all 27 example functions
    Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
    `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
+12. `Rounds.lean`, `RoundsTac.lean`: contracts that walk through rounds. Such a contract says by a recursive definition what a loop does (a state, a step, a test
+   whether to go on), and its precondition often is the only place that bounds the number of rounds. Unfolded, all rounds are one nested term. As a fact for linear
+   arithmetic that term alone used up the memory limit, at the first condition the code asked. The run by rounds keeps the precondition folded and evaluates the contract from the
+   outside in, as far as a path has come: a conditional between cases is decided by the facts of the path or stays whole, so later rounds are never unfolded. At the head of
+   a loop and before each branch, every computed value gets a name, so a round is written with the names of the round before. A number that the contract computes is replaced by the
+   word of the code with the same value on eight made-up inputs. That is a guess; it is proved as a closed theorem about one round (`∀ x c .., name = value → (K * x + c) / 2 ^ 64 = name`),
+   which later rounds of the path use again. A carry that only selects a value stays a value, so there is one path for each number of rounds. One round after the bound the evaluated
+   precondition is `False`, which ends the loop. At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only.
+   `Rounds.lean` knows nothing of the machine.
+   This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. Such a function
+   is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, and if this fails too and the first one was cut off, it is tried like every other again in the time that is
+   left. The messages of the proof say which way it went. All other functions have no such limit and run as before. Examples: `first_digit` (by rounds), `first_used`, `halvings`, `low_ones` (same kind, proved without).
+
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
 
@@ -192,6 +205,9 @@ inputs written by hand; like the contracts it is not in this repository.
   don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
 - The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
   other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
+- A contract that walks through rounds: the numbers that it computes must be values of words that the code holds (up to 64 bits). A state of 128 bits that the contract
+  keeps as one number is not split into two words. Names forget how a value was computed, except for a small upper bound, so a path whose condition needs that is kept and may leave a goal open.
+  A function that needs more than 40 s without rounds, has a recursive precondition and a loop, and fails by rounds has that much less time. At most 64 rounds.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
   size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.

@@ -2110,11 +2110,13 @@ def a64Go (mode : RunMode) : TacticM Unit := do
     a64Run mode
   unless mode != .summaries && (← roundsMayHelp) do return ← old
   let saved ← saveState
+  logInfo m!"recursive precondition and a loop: {oldWay} s or {oldWayMB} MB for the proof without rounds"
   let .error ex ← withBudget oldWay oldWayMB old | return
   let why ← ex.toMessageData.toString
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
   saved.restore
-  try roundsRun; logInfo m!"proved by rounds" catch ex' =>
+  let note : TacticM Unit := logInfo m!"recursive precondition and a loop: the proof without rounds ended after {if ex.isInterrupt then "its limit" else "an error"}"
+  try roundsRun; note; logInfo m!"proved by rounds" catch ex' =>
     a64Log fun _ => return s!"{← IO.monoMsNow} rounds: failed: {← ex'.toMessageData.toString}"
     saved.restore
     resetRun
