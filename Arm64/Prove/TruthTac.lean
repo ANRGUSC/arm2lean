@@ -533,6 +533,24 @@ def omegaFacts (facts : Array Expr) (goal : Expr) : MetaM (Option Expr) := do
       a64Log fun _ => return s!"omega over facts: {((← ex.toMessageData.toString).replace "\n" " ").take 500}"
     return none
 
+/-- For linear arithmetic: a remainder that changes nothing is said so. The node facts `l = r % m` (a node before its
+arguments) are read from the arguments up; where `r < m` follows from the facts read so far, `r % m = r` joins them. A chain of
+several remainders with a product in between is otherwise beyond `omega`, which eliminates exactly only at coefficient one. -/
+def modFree (base nf : Array Expr) : MetaM (Array Expr) := do
+  let mut below := base
+  let mut extra := #[]
+  for f in nf.reverse do
+    below := below.push f
+    let ty ← instantiateMVars (← inferType f)
+    let some (α, _, r) := ty.eq? | continue
+    unless α.isConstOf ``Nat do continue
+    let (``HMod.hMod, #[_, _, _, _, x, m]) := r.getAppFnArgs | continue
+    if let some h ← omegaFacts below (← mkAppM ``LT.lt #[x, m]) then
+      let same := mkExpectedPropHint (← mkAppM ``Nat.mod_eq_of_lt #[h]) (← mkEq r x)
+      below := below.push same
+      extra := extra.push same
+  return nf ++ extra
+
 /-- A theorem of its own. With `A64SYNC` the kernel's check is waited for and its time is logged. -/
 def auxThm (what : String) (ty h : Expr) : MetaM Expr := do
   let r ← mkAuxTheorem ty h (zetaDelta := true)
@@ -781,12 +799,12 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           let len1E := mkRawNatLit len1
           rd1 := fun i => mkAppN (mkConst ``rdT) #[imgE, k1, len1E, T1, sz1, i]
           i1v ← mkAdd (← mkMul (mkNatLit a1.ch) xh) (mkNatLit a1.c)
-          let some h1 ← omegaFacts (facts ++ (← nodeFacts st i1)) (← mkEq st.nodes[i1]!.e i1v) | throwError "block: first index"
+          let some h1 ← omegaFacts (facts ++ (← modFree facts (← nodeFacts st i1))) (← mkEq st.nodes[i1]!.e i1v) | throwError "block: first index"
           rE := st.nodes[ri]!.e
           let e3a ← mkCongrArg f1 h1
           let e3b := mkExpectedPropHint (mkAppN (mkConst ``rdT_eq) #[imgE, k1, len1E, T1, hP1, sz1, i1v]) (← mkEq (mkApp f1 i1v) (rd1 i1v))
           e3 := some (mkExpectedPropHint (← mkEqTrans (mkExpectedPropHint e3a (← mkEq rE (mkApp f1 i1v))) e3b) (← mkEq rE (rd1 i1v)))
-        let some e2 ← omegaFacts (facts ++ (← nodeFacts st idxN)) (← mkEq idxE (← full rE)) | throwError "block: index"
+        let some e2 ← omegaFacts (facts ++ (← modFree facts (← nodeFacts st idxN))) (← mkEq idxE (← full rE)) | throwError "block: index"
         let rd1' := rd1; let i1v' := i1v
         let e3' := e3
         let e2 ← match e3' with
