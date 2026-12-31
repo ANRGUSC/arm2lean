@@ -962,21 +962,21 @@ def numberUpper (t : Expr) : MetaM (Option (Nat × Expr)) := do
       let own : Option (Nat × Expr) := known[n.e]?
       let r : Option (Nat × Expr) ← (if n.prop then pure none else
         match n.k with
-        | .lit k => le k (← mkAppM ``Nat.le_of_eq #[mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e (mkNatLit k))])
-        | .atom j =>
+        | .lit k => do le k (← mkAppM ``Nat.le_of_eq #[mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e (mkNatLit k))])
+        | .atom j => do
           let at_ := st.atoms[j]!
           le (2 ^ at_.w - 1) (← mkAppM ``ub_of_lt #[at_.h])
         | .cast h => match arg 0 with
-          | some (u, hc) => le u (← mkAppM ``ub_eq #[h, hc])
+          | some (u, hc) => do le u (← mkAppM ``ub_eq #[h, hc])
           | none => pure none
         | .same => match arg 0 with
           | some (u, hc) => le u hc
           | none => pure none
         | .add => match arg 0, arg 1 with
-          | some (u, ha), some (v, hb) => le (u + v) (← mkAppM ``ub_add #[ha, hb])
+          | some (u, ha), some (v, hb) => do le (u + v) (← mkAppM ``ub_add #[ha, hb])
           | _, _ => pure none
         | .mul => match arg 0, arg 1 with
-          | some (u, ha), some (v, hb) => le (u * v) (← mkAppM ``ub_mul #[ha, hb])
+          | some (u, ha), some (v, hb) => do le (u * v) (← mkAppM ``ub_mul #[ha, hb])
           | _, _ => pure none
         | .mod k => match arg 0 with
           | some (u, ha) =>
@@ -1001,7 +1001,7 @@ def numberUpper (t : Expr) : MetaM (Option (Nat × Expr)) := do
           | some (_, sz, _) =>
             let body := (mkApp f st.nodes[n.args[0]!]!.e).headBeta
             match body.appArg!.getAppArgs with
-            | #[m, szE, addr] => le (2 ^ (8 * (sizeBytes? sz).getD 8) - 1) (← mkAppM ``ub_of_lt #[mkApp3 (mkConst ``read_lt) m szE addr])
+            | #[m, szE, addr] => do le (2 ^ (8 * (sizeBytes? sz).getD 8) - 1) (← mkAppM ``ub_of_lt #[mkApp3 (mkConst ``read_lt) m szE addr])
             | _ => pure none
           | none => pure none
         | _ => pure none : MetaM (Option (Nat × Expr)))
