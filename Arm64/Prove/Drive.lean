@@ -1866,7 +1866,11 @@ where
           let c1 ← mkEq (mkApp3 (mkConst ``codeHas) (← read).imgE at_ bytesE) (mkConst ``true)
           let c0 ← mkEq (← mkAppM ``HMod.hMod #[j, bytesE]) (mkNatLit 0)
           mkForallFVars #[j] (← mkArrow (← mkAppM ``LT.lt #[j, mkNatLit n]) (← mkArrow c0 c1))
-        return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, ← decideK hk)]))
+        -- a table inside one piece of the image: no enumeration of its entries (for 8192 entries that took the kernel 35 s and 4 GB)
+        let hk ← if n % sz.bytes == 0 && k + n ≤ 2 ^ 64 && codeHas img (BitVec.ofNat 64 k) n then
+            pure (mkAppN (mkConst ``codeHas_tab) #[(← read).imgE, kE, mkNatLit n, toExpr sz, boolRfl, boolRfl, boolRfl])
+          else decideK hk
+        return some (← rule ``EX.ldrTab w (nm ++ [(`k, kE), (`i, i), (`n, mkNatLit n), (`hea, pA), (`hi, hi), (`hs, hs), (`hk, hk)]))
       -- a longer table: its entries are enumerated without `decide`
       if room == 16384 then
         let far := tableRoom img k sz.bytes

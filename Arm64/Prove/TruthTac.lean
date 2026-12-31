@@ -930,6 +930,9 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
         if any then facts := facts.push h
         continue
       if lty.isConstOf ``Nat then facts := facts.push h
+    a64Log fun _ => return s!"bounds: {facts.size} facts, lower {los}, upper {his}, of {((toString (← ppExpr t)).replace "\n" " ").take 120}"
+    if (← IO.getEnv "A64SYNC").isSome then
+      for f in facts do a64Log fun _ => return s!"bounds fact: {((toString (← ppExpr (← inferType f))).replace "\n" " ").take 300}"
     let mut lo : Option (Nat × Expr) := none
     for L in los.qsort (· > ·) do
       if L == 0 then continue
@@ -938,8 +941,9 @@ def termBounds (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × O
     for U in his.qsort (· < ·) do
       if let some h ← omegaFacts facts (← mkAppM ``LE.le #[t, mkNatLit U]) then hi := some (U, h); break
     return (lo, hi)
-  catch _ =>
+  catch ex =>
     saved.restore
+    a64Log fun _ => return s!"bounds: {← ex.toMessageData.toString}"
     return (none, none)
 
 /-- The value of a Boolean term that bounds of its numbers decide, with the proof of `e = value`. -/
@@ -1039,7 +1043,10 @@ where
     let mut hs := #[]
     for h in hyps do
       let saved ← get
-      try hs := hs.push (← rProp (← instantiateMVars (← inferType h)), h) catch _ => set saved
+      let ty ← instantiateMVars (← inferType h)
+      -- with the block rule a fact about a value read from the image is left out: it follows from the image, and its table would be needed whole
+      if blk && (ty.find? fun s => s.isConstOf ``Image.rom).isSome then continue
+      try hs := hs.push (← rProp ty, h) catch _ => set saved
     return (g, hs)
   let r ← try some <$> act.run { narrow, limit := maxBits, prove := fun p => do
     if maxBits ≤ 16 then return none
