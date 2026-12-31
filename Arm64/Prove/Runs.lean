@@ -1,4 +1,4 @@
-import Arm64.Prove.Blocks
+import Arm64.Prove.Truth
 /-!
 Sorted runs: a number that is given by a list of runs `(first input, value)`, where a run lasts until the next one starts.
 
@@ -7,11 +7,12 @@ with increasing starts that is a step function of `c`. Its truth table over all 
 the inputs of one run every bit plane is constant, which one shift and one mask of the plane show. The runs are checked a
 stretch of the list at a time, against a slice of the planes, so that the numbers that the kernel keeps stay small.
 
-Also here: the largest entry of a table at the entries that an index with a stride can reach, and the step from a goal about
-a value of a table and a number of the contract to one about a single small number (`cut_value`).
+Also here: the value of the fold for every input between two bounds that no start separates (`RunsBetw`), and the step from a goal
+about a value of the machine and a number of the contract to one about a single small number (`cut_value`).
+
+Nothing in this file is about a machine or an image: it needs `allB`, `val`, `eqLits`, `varL` and `TV` of the truth tables only.
 -/
 namespace Arm64.Prove
-open Arm64.Machine
 
 /-- One step of the fold: a run that starts at or before `c` replaces the value. -/
 def runStep {α : Type} (lo v : α → Nat) (c k : Nat) (p : α) : Nat := if lo p ≤ c then v p else k
@@ -41,8 +42,10 @@ theorem foldl_skip {α : Type} {lo v : α → Nat} {c : Nat} : ∀ (L : List α)
   | [], _, _ => rfl
   | p :: ps, k, h => by
     have h1 := h p (List.mem_cons_self ..)
-    rw [List.foldl_cons, show runStep lo v c k p = k from ite_eq_right (Nat.not_le.2 h1)]
+    rw [List.foldl_cons, show runStep lo v c k p = k by simp [runStep, Nat.not_le.2 h1]]
     exact foldl_skip ps k fun q hq => h q (List.mem_cons_of_mem _ hq)
+
+theorem shr_testBit (x i j : Nat) : (Nat.shiftRight x i).testBit j = x.testBit (i + j) := Nat.testBit_shiftRight x
 
 /-- Where the first run of a list starts; `hi` for the empty list. -/
 def nextLo {α : Type} (lo : α → Nat) (hi : Nat) : List α → Nat
@@ -60,7 +63,7 @@ theorem eqConst_val {n : Nat} : ∀ (Z : List Nat) (v o : Nat), eqConst v o (2 ^
     simp only [eqConst, Bool.and_eq_true] at h
     have h1 := congrArg (fun x => Nat.testBit x l) (Nat.eq_of_beq_eq_true h.1)
     have h2 := eqConst_val zs _ _ h.2 l hl
-    simp only [tland, tshr, Nat.testBit_two_pow_sub_one, decide_eq_true hl, Bool.and_true] at h1
+    simp only [tland, shr_testBit, Nat.testBit_two_pow_sub_one, decide_eq_true hl, Bool.and_true] at h1
     have h3 : (z.testBit (o + l)).toNat = v % 2 := by
       rw [h1]
       show (((v % 2) * (2 ^ n - 1)).testBit l).toNat = _
@@ -89,7 +92,7 @@ theorem slOk_val {a n : Nat} : ∀ (Z S : List Nat), slOk a (2 ^ n - 1) Z S = tr
   | z :: Z, s :: S, h, l, hl => by
     simp only [slOk, Bool.and_eq_true] at h
     have h1 := congrArg (fun x => Nat.testBit x l) (Nat.eq_of_beq_eq_true h.1)
-    simp only [tland, tshr, Nat.testBit_two_pow_sub_one, decide_eq_true hl, Bool.and_true] at h1
+    simp only [tland, shr_testBit, Nat.testBit_two_pow_sub_one, decide_eq_true hl, Bool.and_true] at h1
     simp only [val, slOk_val Z S h.2 l hl, h1]
 
 theorem eatRuns_ge {α : Type} {lo v : α → Nat} {a hi : Nat} {zs : List Nat} : ∀ {L : List α}, eatRuns lo v a hi zs L = true →
@@ -111,7 +114,7 @@ theorem eatRuns_val {α : Type} {lo v : α → Nat} {a hi c : Nat} {zs : List Na
     simp only [eatRuns, Bool.and_eq_true] at h
     have hle : lo p ≤ c := hle
     have ha := Nat.le_of_ble_eq_true h.1.1
-    rw [List.foldl_cons, show runStep lo v c k p = v p from ite_eq_left hle]
+    rw [List.foldl_cons, show runStep lo v c k p = v p by simp [runStep, hle]]
     by_cases hn : c < nextLo lo hi ps
     · rw [foldl_skip ps _ fun q hq => Nat.lt_of_lt_of_le hn ((eatRuns_ge h.2.2).2 q hq)]
       have := eqConst_val zs _ _ h.2.1 (c - lo p) (by omega)
@@ -171,46 +174,50 @@ theorem TV.runs {α : Type} {a N a0 c k0 e : Nat} {X Z : List Nat} {lo v : α �
     · have := eqConst_val Z _ _ h0 c h
       rwa [Nat.zero_add] at this
 
+/-! ### Inputs between two bounds that no start separates -/
+
+/-- For every input between `A` and `B` the fold over `L`, from `k` on, is `n`. -/
+def RunsBetw {α : Type} (lo v : α → Nat) (A B k n : Nat) (L : List α) : Prop :=
+  ∀ c, A ≤ c → c ≤ B → L.foldl (runStep lo v c) k = n
+
+/-- No run of the list starts between `A` (excluded) and `B`. -/
+def apart {α : Type} (lo : α → Nat) (A B : Nat) : List α → Bool
+  | [] => true
+  | p :: ps => (Nat.ble (lo p) A || Nat.blt B (lo p)) && apart lo A B ps
+
+theorem apart_eq {α : Type} {lo v : α → Nat} {A B c : Nat} (h1 : A ≤ c) (h2 : c ≤ B) : ∀ (L : List α) (k : Nat), apart lo A B L = true →
+    L.foldl (runStep lo v c) k = L.foldl (runStep lo v A) k
+  | [], _, _ => rfl
+  | p :: ps, k, h => by
+    simp only [apart, Bool.and_eq_true, Bool.or_eq_true, Nat.ble_eq, Nat.blt_eq] at h
+    have e : runStep lo v c k p = runStep lo v A k p := by
+      unfold runStep
+      rcases h.1 with h | h
+      · simp [h, Nat.le_trans h h1]
+      · simp [Nat.not_le.2 (Nat.lt_of_le_of_lt h2 h), Nat.not_le.2 (Nat.lt_of_le_of_lt (Nat.le_trans h1 h2) h)]
+    rw [List.foldl_cons, List.foldl_cons, e]; exact apart_eq h1 h2 ps _ h.2
+
+theorem RunsBetw.nil {α : Type} {lo v : α → Nat} {A B n : Nat} : RunsBetw lo v A B n n [] := fun _ _ _ => rfl
+theorem RunsBetw.more {α : Type} {lo v : α → Nat} {A B k k' n : Nat} {C R : List α}
+    (h : (apart lo A B C && Nat.beq (C.foldl (runStep lo v A) k) k') = true) (hR : RunsBetw lo v A B k' n R) : RunsBetw lo v A B k n (C ++ R) := by
+  simp only [Bool.and_eq_true] at h
+  intro c h1 h2
+  rw [List.foldl_append, apart_eq h1 h2 C k h.1, Nat.eq_of_beq_eq_true h.2]
+  exact hR c h1 h2
+
 /-- The runs of a list as one number, start and value 64 bits each: for the search, not for a proof. -/
 def packRuns {α : Type} (lo v : α → Nat) : List α → Nat
   | [] => 0
   | p :: ps => lo p % 2 ^ 64 + 2 ^ 64 * (v p % 2 ^ 64 + 2 ^ 64 * packRuns lo v ps)
 
-/-! ### The largest entry that an index with a stride can reach -/
-
-theorem packed_le_step {img : Image} {k : Word} {len T : Nat} (h : Packed img k len T) (sz : Size) {i : Word} {n g r cnt B : Nat}
-    (hi : i.toNat < n) (hs : i.toNat % g = r) (hn : Nat.ble n (g * cnt) = true) (hlen : Nat.ble (g * cnt + r + sz.bytes) (len + g) = true)
-    (hB : ∀ e, e < cnt → Nat.ble (rdP T (g * e + r) sz.bytes) B = true) : (img.rom.read sz (i + k)).toNat ≤ B := by
-  have hn := Nat.le_of_ble_eq_true hn
-  have hlen := Nat.le_of_ble_eq_true hlen
-  have hd := Nat.div_add_mod i.toNat g
-  rw [hs] at hd
-  have he : i.toNat / g < cnt := Nat.div_lt_of_lt_mul (Nat.lt_of_lt_of_le hi hn)
-  have h1 := Nat.le_of_ble_eq_true (hB _ he)
-  have hm : g * (i.toNat / g) + g ≤ g * cnt := by
-    have := Nat.mul_le_mul_left g he
-    rwa [Nat.mul_succ] at this
-  rw [hd] at h1
-  have h2 := read_packed h sz i.toNat (by omega)
-  rw [show BitVec.ofNat 64 i.toNat = i by simp] at h2
-  rw [h2]; exact h1
-
-/-! Upper bounds through a conditional value, as a sign extension is. -/
-theorem ub_ite {c : Prop} [Decidable c] {a b n m : Nat} (ha : a ≤ n) (hb : b ≤ m) : (if c then a else b) ≤ max n m := by
-  split
-  · exact Nat.le_trans ha (Nat.le_max_left ..)
-  · exact Nat.le_trans hb (Nat.le_max_right ..)
-theorem ub_ite_no {c : Prop} [Decidable c] {a b n : Nat} (hc : ¬ c) (hb : b ≤ n) : (if c then a else b) ≤ n := by simp [hc, hb]
-theorem no_and_l {p q : Prop} (h : ¬ p) : ¬ (p ∧ q) := fun x => h x.1
-theorem no_and_r {p q : Prop} (h : ¬ q) : ¬ (p ∧ q) := fun x => h x.2
-
 /-! ### From a value of a table and a number of the contract to one small number -/
 
-/-- A Boolean term about a word `R` and a number `u` with `R.toNat = u < n` holds if it holds for each number below `n`. -/
-theorem cut_value {Q : Word → Nat → Bool} {R : Word} {u n : Nat} (h : R.toNat = u ∧ R.toNat < n)
-    (hQ : allB n (fun y => Q (BitVec.ofNat 64 y) y) = true) : Q R u = true := by
-  have := allB_spec _ hQ R.toNat h.2
-  rw [show BitVec.ofNat 64 R.toNat = R by simp, h.1] at this
+/-- A Boolean term about a machine value `R` and a number `u` holds if it holds for each number `y < n` in the place of both, where
+`R` is `enc m` for a number `m` (its unsigned value) with `m = u` and `m < n`. -/
+theorem cut_value {β : Type} {Q : β → Nat → Bool} {enc : Nat → β} {R : β} {m u n : Nat} (hR : enc m = R) (h : m = u ∧ m < n)
+    (hQ : allB n (fun y => Q (enc y) y) = true) : Q R u = true := by
+  have := allB_spec _ hQ m h.2
+  rw [hR, h.1] at this
   exact this
 /-- A Boolean term about a number whose value is known. -/
 theorem cut_number {Q : Nat → Bool} {u n : Nat} (h : u = n) (hQ : Q n = true) : Q u = true := h ▸ hQ
