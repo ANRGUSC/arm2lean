@@ -32,10 +32,10 @@ theorem packB_bit {B : Nat} (hB : 0 < B) : ∀ (bs : List Nat) (j : Nat),
   | b :: bs, j => by
     rw [packB, testBit_add_mul (Nat.mod_lt _ (Nat.two_pow_pos _))]
     by_cases h : j < B
-    · rw [if_pos h, Nat.testBit_mod_two_pow, Nat.div_eq_of_lt h, Nat.mod_eq_of_lt h, decide_eq_true h]
+    · rw [ite_eq_left h, Nat.testBit_mod_two_pow, Nat.div_eq_of_lt h, Nat.mod_eq_of_lt h, decide_eq_true h]
       simp
     · have e : j = (j - B) + B := by omega
-      rw [if_neg h, packB_bit hB bs (j - B)]
+      rw [ite_eq_right h, packB_bit hB bs (j - B)]
       conv => rhs; rw [e, Nat.add_div_right _ hB, Nat.add_mod_right]
       simp
 
@@ -62,8 +62,8 @@ theorem rdP_succ (T i n : Nat) : rdP T i (n + 1) = rdP T i 1 + 2 ^ 8 * rdP T (i 
   apply Nat.eq_of_testBit_eq; intro j
   rw [testBit_add_mul hb, rdP_bit, rdP_bit, rdP_bit]
   by_cases h : j < 8
-  · rw [if_pos h]; exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
-  · rw [if_neg h, show 8 * (i + 1) + (j - 8) = 8 * i + j by omega]
+  · rw [ite_eq_left h]; exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
+  · rw [ite_eq_right h, show 8 * (i + 1) + (j - 8) = 8 * i + j by omega]
     exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
 
 theorem rdP2 (T i : Nat) : rdP T i 2 = rdP T i 1 + 2 ^ 8 * rdP T (i + 1) 1 := rdP_succ T i 1
@@ -77,8 +77,8 @@ theorem rdP8 (T i : Nat) : rdP T i 8 = rdP T i 4 + 2 ^ 32 * rdP T (i + 4) 4 := b
   apply Nat.eq_of_testBit_eq; intro j
   rw [testBit_add_mul hb, rdP_bit, rdP_bit, rdP_bit]
   by_cases h : j < 32
-  · rw [if_pos h]; exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
-  · rw [if_neg h, show 8 * (i + 4) + (j - 32) = 8 * i + j by omega]
+  · rw [ite_eq_left h]; exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
+  · rw [ite_eq_right h, show 8 * (i + 4) + (j - 32) = 8 * i + j by omega]
     exact and_dec_congr ⟨fun _ => by omega, fun _ => by omega⟩ _
 
 /-- The bytes `[k, k + len)` of the image are the number `T`. -/
@@ -166,7 +166,7 @@ theorem chunkOf_mem {cs : List Chunk} {lo hi : Nat} {c : Chunk} (h : chunkOf cs 
       have hc : c'.base.toNat ≤ a.toNat ∧ a.toNat - c'.base.toNat < c'.size := by omega
       show (if c'.base.toNat ≤ a.toNat ∧ a.toNat - c'.base.toNat < c'.size then c'.byte (a.toNat - c'.base.toNat)
         else chunkMem cs other a) = _
-      rw [if_pos hc]
+      rw [ite_eq_left hc]
     | false =>
       cases e2 : (Nat.ble (c'.base.toNat + c'.size) lo || Nat.ble hi c'.base.toNat) with
       | false => simp [chunkOf, e1, e2] at h
@@ -176,7 +176,7 @@ theorem chunkOf_mem {cs : List Chunk} {lo hi : Nat} {c : Chunk} (h : chunkOf cs 
         have hc : ¬ (c'.base.toNat ≤ a.toNat ∧ a.toNat - c'.base.toNat < c'.size) := by omega
         show (if c'.base.toNat ≤ a.toNat ∧ a.toNat - c'.base.toNat < c'.size then c'.byte (a.toNat - c'.base.toNat)
           else chunkMem cs other a) = _
-        rw [if_neg hc]; exact ih h
+        rw [ite_eq_right hc]; exact ih h
 
 /-- The bytes `[lo, lo + len)` of the chunks as one number, 0 if they are not in one chunk. -/
 def packAt (cs : List Chunk) (lo len : Nat) : Nat :=
@@ -371,7 +371,7 @@ theorem TV.blk {a N o H n t : Nat} {Z Pl : List Nat} {F base : Nat → Nat}
   rw [e]
   show val a Z = _
   by_cases h : a / 2 ^ o < H
-  · rw [if_pos h]
+  · rw [ite_eq_left h]
     have hb := hB _ h
     simp only [blkOk, Bool.and_eq_true] at hb
     have h1 := Nat.le_of_ble_eq_true hb.1
@@ -380,7 +380,7 @@ theorem TV.blk {a N o H n t : Nat} {Z Pl : List Nat} {F base : Nat → Nat}
     have e2 : a / 2 ^ o * 2 ^ o + a % 2 ^ o = a := by rw [Nat.mul_comm]; exact Nat.div_add_mod a (2 ^ o)
     rw [e2] at h2
     rw [h2]; exact hPl _ (by omega)
-  · rw [if_neg h]
+  · rw [ite_eq_right h]
     have h' : H ≤ a / 2 ^ o := Nat.le_of_not_lt h
     exact val_zero_of_lt (Nat.le_trans (Nat.mul_le_mul_right _ h') (Nat.div_mul_le_self a (2 ^ o))) Z hZ
 
@@ -403,8 +403,8 @@ theorem tn_toInt_toNat {w : Nat} (x : BitVec w) : x.toInt.toNat = if 2 * x.toNat
   rw [BitVec.toInt_eq_toNat_cond]
   have := x.isLt
   by_cases h : 2 * x.toNat < 2 ^ w
-  · simp only [if_pos h]; omega
-  · simp only [if_neg h]; omega
+  · simp only [ite_eq_left h]; omega
+  · simp only [ite_eq_right h]; omega
 
 theorem shr_ge {w : Nat} {x : BitVec w} {c n : Nat} (h : n ≤ (x >>> c).toNat) : n ≤ x.toNat / 2 ^ c := by
   rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow] at h; exact h

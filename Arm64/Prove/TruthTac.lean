@@ -716,10 +716,11 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
           e3 := some (mkExpectedPropHint (← mkEqTrans (mkExpectedPropHint e3a (← mkEq rE (mkApp f1 i1v))) e3b) (← mkEq rE (rd1 i1v)))
         let some e2 ← omegaFacts (facts ++ (← nodeFacts st idxN)) (← mkEq idxE (← full rE)) | throwError "block: index"
         let rd1' := rd1; let i1v' := i1v
-        let e2 ← match e3 with
-          | some e3 => do
+        let e3' := e3
+        let e2 ← match e3' with
+          | some h3 => do
             let ctx ← withLocalDeclD `R natTy fun R => do mkLambdaFVars #[R] (← full R)
-            mkEqTrans e2 (mkExpectedPropHint (← mkCongrArg ctx e3) (← mkEq (← full rE) (← full (rd1' i1v'))))
+            mkEqTrans e2 (mkExpectedPropHint (← mkCongrArg ctx h3) (← mkEq (← full rE) (← full (rd1' i1v'))))
           | none => pure e2
         let p1' := p1; let q1' := q1
         let baseE ← withLocalDeclD `h natTy fun hv => do
@@ -894,7 +895,7 @@ def boundsOf (t : Expr) (hyps : Array Expr) : MetaM (Option (Nat × Expr) × Opt
           | _ => none
         else none
       if ty.not?.isNone && !body.isAppOf ``Eq then
-        match shift lhs, shift rhs, rhs.nat? <|> rhs.rawNatLit?, lhs.nat? <|> lhs.rawNatLit? with
+        match shift lhs, shift rhs, (rhs.nat? <|> rhs.rawNatLit?), (lhs.nat? <|> lhs.rawNatLit?) with
         | some (_, c), _, some n, _ =>
           facts := facts.push (← mkAppM (if isLe then ``shr_le else ``shr_lt) #[h])
           his := his.push ((n + 1) * 2 ^ c - 1)
