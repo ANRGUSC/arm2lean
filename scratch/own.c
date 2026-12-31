@@ -44,3 +44,17 @@ uint32_t m_end(vb *knob, uint8_t stop) { do { *knob = *knob - 3; stop--; } while
 uint32_t w_other(vb *knob, vb *dial, uint8_t stop) { uint32_t c = 0; do { *knob = *knob - 1; c++; } while (*dial != stop); return c; }
 /* a second store that may hit the counter */
 uint32_t w_hit(vb *rec, uint32_t k, uint8_t stop) { uint32_t c = 0; do { rec[k & 3] = 9; rec[2] = rec[2] - 1; c++; } while (rec[2] != stop); return c; }
+/* second batch: the count itself is used in a way that is not linear, after the loop */
+static uint32_t mixed(uint32_t c) { return c ^ (c >> 1); }
+uint32_t g_few(vb *knob, uint8_t *row, uint32_t n, uint8_t stop) {
+  uint32_t c = 0;
+  do { c++; *knob = *knob - 1; } while (*knob != stop);
+  for (uint32_t i = 0; i < n; i++) row[i] = 7;
+  return mixed(c);
+}
+uint32_t g_long(vb *knob, uint8_t stop) { uint32_t c = 0; do { c++; *knob = *knob - 1; } while (*knob != stop); return mixed(c); }
+uint32_t g_long_start(vb *knob, uint8_t stop) { uint32_t c = 0; (void)*(vb *)&noticed; do { c++; *knob = *knob - 1; } while (*knob != stop); return mixed(c); }
+/* the exclusive monitor: atomic counting in a word of its own, and a load-exclusive beside a plain counter */
+static uint32_t seats;
+uint32_t e_add(uint32_t full) { uint32_t c = 0; *(volatile uint32_t *)&seats = 0; do { c += 5; } while (__atomic_add_fetch(&seats, 1, __ATOMIC_RELAXED) != full); return c; }
+uint32_t e_mark(vb *knob, uint8_t stop) { uint32_t c = 0; do { (void)__builtin_arm_ldrex(&seats); c += 5; *knob = *knob - 1; } while (*knob != stop); return c; }

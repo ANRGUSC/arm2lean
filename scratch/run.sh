@@ -3,7 +3,8 @@
 W=$(mktemp -d); D=scratch/ex; T=$1; shift
 for n in "$@"; do
   if read -r _ e want < <(grep "^$n " scratch/cases.txt); then S=$D/$n; L=$D/$e.elf; else S=examples/functions/contracts/$n; L=examples/functions/elf/$n.elf; want=proved; fi
-  A64LOG=$W/$n.log python3 -m tools.prove --elf $L --signature $S.json --contract $S.lean --name $n.contract --out $W/$n --seconds $T > $W/log 2>&1
+  X=(); [ -f $S.wit ] && X=(--witness "$(cat $S.wit)")
+  A64LOG=$W/$n.log python3 -m tools.prove --elf $L --signature $S.json --contract $S.lean --name $n.contract --out $W/$n --seconds $T "${X[@]}" > $W/log 2>&1
   python3 - "$n" "$W/log" "$want" <<'P' | tee -a $ADHOC_OUT/rows.txt
 import sys,json,re
 n,l,w=sys.argv[1:]; r={}; t=open(l).read()
