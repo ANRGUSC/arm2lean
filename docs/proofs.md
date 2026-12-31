@@ -157,7 +157,7 @@ python3 examples/functions/run.py                    # all 27 example functions
      kernel tries in turn. What the result makes of `R` and the contract of `u` (names, digits, a list of bytes) doesn't meet the input at all.
    Around it: the largest entry of a table of records at the one field that the index reaches (`packed_le_step`, tried after the bound over all entries), bounds through
    a conditional value such as a sign extension (`ub_ite`), an index that the compiler wrote with `or` as the sum it is (`or_eq_sum`), and a table whose last block is only partly in the image.
-   Examples: `tier_small` (300 runs, a bit field of a record, runs looked for from the end), `tier_staged` (1500 runs, two stages), `layer_label` (400 runs, two digits in a region), `stop_fare`
+   Examples: `tier_small` (300 runs, a bit field of a record, runs looked for from the end), `tier_staged` (1500 runs, two stages), `layer_weight` (400 runs, a number computed from the value and stored in a region), `stop_fare`
    (a signed field of a record as the index of the next table, no list).
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and

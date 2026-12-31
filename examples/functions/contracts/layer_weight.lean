@@ -1,6 +1,6 @@
 import CC2Lean
 open CC2Lean
-namespace layer_label
+namespace layer_weight
 /-- The layers of the core from the top down: the depth in millimetres at which a layer begins, and its kind of rock.
 `tables.py layers` prints the list. -/
 def layers : List (Nat × Nat) := [
@@ -47,15 +47,15 @@ def layers : List (Nat × Nat) := [
 /-- Going down past the beginning of one more layer: above it the rock stays what it was. -/
 def pass (depth rock : Nat) (layer : Nat × Nat) : Nat := if depth < layer.1 then rock else layer.2
 def rockAt (depth : Nat) : Nat := layers.foldl (pass depth) 0
-def digit (n : Nat) : BitVec 8 := BitVec.ofNat 8 (48 + n)
-def label (depth : Nat) : List (BitVec 8) :=
-  if depth < 100000 then [digit (rockAt depth / 10), digit (rockAt depth % 10)] else [45, 45]
+/-- 1700 kilograms and 23 for each kind before it; every bit is set below the end of the core. -/
+def weight (depth : Nat) : Nat := if depth < 100000 then 1700 + 23 * rockAt depth else 2 ^ 32 - 1
 def pre (i : In) : Bool := match i.scalars, i.regions with
-  | [_], [digits] => digits.length == 2
+  | [_], [out] => out.length == 4
   | _, _ => false
+/-- The four bytes hold the weight, the lowest first. -/
 def post (i : In) (o : Out) : Bool := match i.scalars, o.regions with
-  | [depth], [digits] => digits == label depth.toNat
+  | [depth], [out] => out == (List.range 4).map fun k => BitVec.ofNat 8 (weight depth.toNat / 256 ^ k)
   | _, _ => false
 def contract : Contract := ⟨pre, post⟩
-theorem witness : ∃ i, contract.pre i = true := ⟨⟨[1234], [[0, 0]]⟩, by decide⟩
-end layer_label
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[1234], [[0, 0, 0, 0]]⟩, by decide⟩
+end layer_weight

@@ -1669,10 +1669,8 @@ static const uint8_t core_rock[100000] __attribute__((section(".rodata.core_rock
     47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47,
     47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47, 47,
 };
-/* the kind of rock at a depth in millimetres as two digits, "--" below the end of the core */
-void layer_label(uint32_t depth, uint8_t *digits) {
-  if (depth >= 100000) { digits[0] = digits[1] = '-'; return; }
-  uint8_t kind = core_rock[depth];
-  digits[1] = '0' + kind % 10;
-  digits[0] = '0' + kind / 10;
+/* the weight of the rock at a depth in millimetres, in kilograms per cubic metre: 1700 and 23 for each kind before it, stored as a
+   number of four bytes; all bits set below the end of the core */
+void layer_weight(uint32_t depth, uint32_t *weight) {
+  *weight = depth < 100000 ? 1700u + 23u * core_rock[depth] : UINT32_MAX;
 }

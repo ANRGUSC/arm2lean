@@ -8,11 +8,11 @@ tier_root, tier_leaf: a table in two stages for 65536 codes. tier_root gives the
 each stretch of 64 codes, the low six bits of the code pick the entry in the piece. A piece takes 80 entries, the last 16 are unused.
 grade_tab: the grade (1 to 4) of 0 to 4095 points, by three thresholds.
 
-    python3 examples/functions/src/tables.py core > examples/functions/src/layer_label.c
+    python3 examples/functions/src/tables.py core > examples/functions/src/layer_weight.c
 
 a source file of its own: the kind of rock (10 to 62) at each of 100000 millimetres of a drill core with 400 layers (`LAYERS`).
 
-    python3 examples/functions/src/tables.py layers     prints the list of layers as the contract of layer_label has it"""
+    python3 examples/functions/src/tables.py layers     prints the list of layers as the contract of layer_weight has it"""
 import sys
 
 
@@ -36,12 +36,10 @@ if sys.argv[1:] == ['core']:
     print('/* written by tables.py core, do not edit */\n#include <stdint.h>')
     ends = [top for top, _ in LAYERS[1:]] + [100000]
     print(rows('core_rock', 'uint8_t', [kind for (top, kind), end in zip(LAYERS, ends) for _ in range(top, end)], 60))
-    print("""/* the kind of rock at a depth in millimetres as two digits, "--" below the end of the core */
-void layer_label(uint32_t depth, uint8_t *digits) {
-  if (depth >= 100000) { digits[0] = digits[1] = '-'; return; }
-  uint8_t kind = core_rock[depth];
-  digits[1] = '0' + kind % 10;
-  digits[0] = '0' + kind / 10;
+    print("""/* the weight of the rock at a depth in millimetres, in kilograms per cubic metre: 1700 and 23 for each kind before it, stored as a
+   number of four bytes; all bits set below the end of the core */
+void layer_weight(uint32_t depth, uint32_t *weight) {
+  *weight = depth < 100000 ? 1700u + 23u * core_rock[depth] : UINT32_MAX;
 }""")
     sys.exit()
 print('/* written by tables.py, do not edit */')
