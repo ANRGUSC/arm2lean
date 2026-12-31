@@ -1,0 +1,1 @@
+{"params": [{"name": "p", "kind": "region", "mode": "in"}, {"name": "v", "kind": "u8"}], "returns": "u32"}
