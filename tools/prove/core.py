@@ -104,7 +104,12 @@ def limited(cmd, path, seconds):
 
 
 def cause(out):
-    """One short line for a failed proof."""
+    """One short line for a failed proof. If the prover could not open the precondition, that is said too: no bound can be shown then."""
+    m = re.search(r'the precondition was not opened: ([a-z ]+)', out)
+    return first_error(out) + (f'; the precondition was not opened ({m.group(1).strip()})' if m else '')
+
+
+def first_error(out):
     m = re.search(r'error: (.*)', out)
     if not m:
         return 'no output'

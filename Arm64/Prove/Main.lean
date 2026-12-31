@@ -102,6 +102,11 @@ partial def ownDefs (n : Name) : MetaM (Array Name) := do
       | _ => seen
   return go n #[]
 
+/-- A definition by recursion. -/
+def isRecursive (n : Name) : MetaM Bool := do
+  let some (.defnInfo d) := (← getEnv).find? n | return false
+  return d.value.getUsedConstants.any fun c => c == ``WellFounded.fix || c == ``WellFounded.Nat.fix || (c matches .str _ "brecOn") || (c matches .str _ "rec")
+
 /-- Take conjunctions and equations with a variable apart, until none is left. -/
 partial def splitFacts (g : MVarId) : MetaM (Option MVarId) := g.withContext do
   for d in ← getLCtx do
@@ -147,6 +152,13 @@ elab "a64_facts" : tactic => do
   | some g => replaceMainGoal [g]
   | none => replaceMainGoal []
 
+/-- The general part of an error of the simplifier. The rest may quote the contract. -/
+def reason (msg : String) : String :=
+  if (msg.splitOn "maximum recursion depth").length > 1 then "recursion depth"
+  else if (msg.splitOn "maximum number of steps").length > 1 || (msg.splitOn "maxSteps").length > 1 then "number of steps"
+  else if (msg.splitOn "heartbeats").length > 1 then "heartbeats"
+  else if (msg.splitOn "no progress").length > 1 then "no progress" else "another error"
+
 /-- Unfold the precondition into facts. -/
 elab "a64_pre" : tactic => do
   let g ← getMainGoal
@@ -164,7 +176,26 @@ elab "a64_pre" : tactic => do
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
   let ids := (#[c] ++ defs).map fun n => mkIdent n
-  evalTactic (← `(tactic| (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
+  let why ← IO.mkRef (none : Option String)
+  try evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
+  catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  let unopened : TacticM Bool := do
+    if (← getGoals).isEmpty then return false
+    (← getMainGoal).withContext do
+      let some d := (← getLCtx).findFromUserName? `hpre | return false
+      let some (_, a, _) := (← instantiateMVars d.type).eq? | return false
+      return a.getAppFn.constName? == some ``Contract.pre
+  -- a recursive definition may have stopped this, and then nothing is known: once more, with such definitions as they stand
+  if ← unopened then
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    if flat.size < defs.size then
+      let ids := (#[c] ++ flat).map fun n => mkIdent n
+      try
+        evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
+        logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
+      catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
+  if ← unopened then logWarning m!"the precondition was not opened: {(← why.get).getD "nothing to simplify"}"
   -- a pattern on the bytes of a region
   for _ in [0:4] do
     if (← getGoals).isEmpty then break
