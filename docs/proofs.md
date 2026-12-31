@@ -12,6 +12,10 @@ contract allows fits into memory. It looks for one at the edges of the types, or
 **Globals.** `MeetsContract` starts with the values that the ELF gives to writable globals. If the image has such data, the tool first tries
 `MeetsContractAnyData` (`Arm64/Machine/AnyData.lean`): the same claim for any bytes in them, from which `MeetsContract` follows. Only that one is
 `unconditional`. If only `MeetsContract` can be proved, the label is `conditional`, with the cause "start values of globals".
+The order of the work inside the time limit: the stronger claim first. If its run without loop summaries (10.) has read a byte of writable data as the call
+finds it, an unknown byte in that claim, and fails, its run with summaries waits (`prove_contract_early`): `MeetsContract` is tried next, and then the stronger claim
+once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt as `upgrade_seconds`. A first attempt that reads no start data, or that
+needs no second run, goes as before: no run of the old order is left out, and only an attempt that has read start data changes its place.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
@@ -25,7 +29,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 20 example functions
+python3 examples/functions/run.py                    # all 21 example functions
 ```
 
 ## How it works
@@ -63,7 +67,10 @@ python3 examples/functions/run.py                    # all 20 example functions
    literal count: a count of `512 << k` runs into the time limit either way. If an address in the loop depends on an open condition, the path is split on that.
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
    last resort: loops are unrolled first. The proof starts again with summaries if that fails and the image has a loop of this shape, or as soon as a path comes back to a
-   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path. A later loop whose count is a literal on each path counts too (`LoopLater.lean`): a path that
+   has unrolled a loop with a summary counts how often it comes to the head of each later loop, and when the bound of the loops before times these turns passes 64 and
+   the later loop has a summary as well, the proof starts again with summaries (two copies over one length are of this kind: `relay_bytes`). If that run fails
+   and nothing else had asked for it, a third run unrolls as before this rule. All tries are inside the same time limit. The last message of the proof counts the summaries that it used.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
