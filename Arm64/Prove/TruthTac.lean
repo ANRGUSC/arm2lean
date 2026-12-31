@@ -1957,8 +1957,13 @@ partial def romReads (e : Expr) (acc : Array Expr := #[]) : Array Expr :=
   | .mdata _ b => romReads b acc
   | _ => acc
 
-/-- For terms with a list of thousands of elements written out, one inside the other. -/
-def withDeep {α : Type} (x : MetaM α) : MetaM α := withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 100000 }) x
+/-- For terms with a list of thousands of elements written out, one inside the other. Too deep a recursion all the same is no proof, not an error. -/
+def withDeep {α : Type} (x : MetaM (Option α)) : MetaM (Option α) := do
+  let saved ← saveState
+  tryCatchRuntimeEx (withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 100000 }) x) fun ex => do
+    saved.restore
+    a64Log fun _ => return s!"cut: {← ex.toMessageData.toString}"
+    return none
 
 /-- The Boolean term of a goal `b = true`. -/
 def boolGoal? (P : Expr) : Option Expr :=
@@ -2018,8 +2023,9 @@ def valuesAt (e : Expr) (inputs : Array Nat) (packs : IO.Ref (Std.HashMap Expr N
   return out[root]!
 
 /-- A goal `b = true` in which a result has cases, as a list for one range of inputs and another list for the rest: where the facts
-decide the condition, the case that holds takes the place of the conditional value. Then `k` proves the goal. -/
-partial def decidedCases (P : Expr) (hyps : Array Expr) (k : Expr → MetaM (Option Expr)) (fuel : Nat := 8) : MetaM (Option Expr) := do
+decide the condition, the case that holds takes the place of the conditional value. Then `k` proves the goal. With `nats` also for
+numbers with cases, as a computed value for one range and a literal for the rest. -/
+partial def decidedCases (P : Expr) (hyps : Array Expr) (k : Expr → MetaM (Option Expr)) (nats : Bool := false) (fuel : Nat := 8) : MetaM (Option Expr) := do
   let some b := boolGoal? P | return none
   let saved ← saveState
   try
@@ -2027,7 +2033,9 @@ partial def decidedCases (P : Expr) (hyps : Array Expr) (k : Expr → MetaM (Opt
     let cx : BCx := { hyps, cache := ← IO.mkRef {}, fuel := ← IO.mkRef 2000 }
     let stop (e : Expr) : MetaM Bool := do
       -- a number, but not the input itself: a function of the input is unfolded to see its cases
-      if (← whnfR (← inferType e)).isConstOf ``Nat then return !(e.isAppOf ``BitVec.toNat || e.isAppOf ``Int.toNat)
+      if (← whnfR (← inferType e)).isConstOf ``Nat then
+        if !nats then return !(e.isAppOf ``BitVec.toNat || e.isAppOf ``Int.toNat)
+        if e.isAppOf ``List.foldl || e.isAppOf ``Option.getD then return true
       let_expr ite α c inst x y := e | return false
       if (← found.get).isSome then return true
       match ← bProp cx c with
@@ -2039,7 +2047,7 @@ partial def decidedCases (P : Expr) (hyps : Array Expr) (k : Expr → MetaM (Opt
     | some b', some (α, x, y, h) =>
       let Q ← withLocalDeclD `z α fun z => do mkLambdaFVars #[z] (b'.replace fun e => if e == x then some z else none)
       a64Log fun _ => return s!"cases: the facts decide one"
-      let some hQ ← decidedCases (← mkEq (mkApp Q y).headBeta (mkConst ``true)) hyps k (fuel - 1) | saved.restore; return none
+      let some hQ ← decidedCases (← mkEq (mkApp Q y).headBeta (mkConst ``true)) hyps k nats (fuel - 1) | saved.restore; return none
       return some (← auxThm "cases: goal" P (mkAppN (mkConst ``cut_term) #[α, Q, x, y, h, hQ]))
     | _, _ => k P
   catch ex =>

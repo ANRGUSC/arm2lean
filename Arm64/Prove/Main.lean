@@ -1053,7 +1053,8 @@ elab "a64_post" : tactic => do
           let ty ← instantiateMVars (← g.getType)
           if let some h ← withDeep (decidedCases ty hyps (boundsProve · hyps)) then g.assign h; return true
           -- a value from a table at an index of many bits, and a number that the contract computes: equal, then one small number
-          let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small))) | return false
+          if let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small))) then g.assign h; return true
+          let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small)) (nats := true)) | return false
           g.assign h; return true : MetaM Bool) then continue
     let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
     let simpAt (h : Option Term) : TacticM Unit := do
