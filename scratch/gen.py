@@ -16,6 +16,7 @@ def mix(x):
     return s
 F = {}
 def f(n, ps, body, post, model): F[n] = (ps, body, 'o.ret.toNat == ' + post, model)
+f('own_mixed', 2, 'return x<50?gain[((x*x)>>6)+(y&3)*9]:y;', 'if x < 50 then (13*(x*x/64+y%4*9)+1)%200 else y', lambda x, y: (13*(x*x//64+y%4*9)+1)%200 if x < 50 else y)
 LOOP = 'if(x>=%d) return 0; u r=1; for(u i=0,n=%s;i<n;i++){ r=(r*3)^i; __asm__ volatile(""); } return r;'
 f('r_shift', 2, 'return x<60?y<<cnt[(x*x)>>6]:0;', 'if x < 60 then (y*2^(x*x/64*5%16))%4294967296 else 0', lambda x, y: (y << (x*x//64*5%16)) % M if x < 60 else 0)
 f('r_count', 1, LOOP % (72, 'cnt[(x*x)>>6]'), 'if x < 72 then ((List.range (x*x/64*5%16)).foldl (fun r i => (r*3) ^^^ i) 1) % 4294967296 else 0', lambda x: loop(1, x*x//64*5%16) if x < 72 else 0)
@@ -24,7 +25,22 @@ f('r_scale', 2, 'return x<60?odd[(x*x)>>2]*y:0;', 'if x < 60 then ((7*(x*x/4)+3)
 f('own_scale', 2, 'return x<45?y-duty[(x*x)>>5]*3u:y;', 'if x < 45 then (y + 4294967296 - (9*(x*x/32)+4)%128*3)%4294967296 else y', lambda x, y: (y - (9*(x*x//32)+4)%128*3) % M if x < 45 else y)
 f('own_loop', 1, 'if(x>=50) return 0; u s=1; for(u i=0;i<4;i++){ s=(s*5)^gain[((x*x)>>5)+i]; __asm__ volatile(""); } return s;', 'if x < 50 then (List.range 4).foldl (fun s i => (s*5) ^^^ ((13*(x*x/32+i)+1)%200)) 1 else 0', lambda x: mix(x) if x < 50 else 0)
 for n, (ps, body, *_) in F.items(): C += f'u {n}({"u x" if ps == 1 else "u x,u y"}){{{body}}}\n'
+C += tab('span', [(7*k + k//256) % 256 for k in range(20000)]) + 'void own_open(b *p, u len){for (u i=0;i<len;i++) p[i]=span[p[i]*70u];}\n'
 (O / 'own.c').write_text(C)
+(EX / 'own_open.json').write_text(json.dumps({'params': [{'kind': 'region', 'mode': 'inout'}, {'kind': 'u32'}], 'returns': 'void'}) + '\n')
+(EX / 'own_open.lean').write_text('''import CC2Lean
+open CC2Lean
+namespace own_open
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [n], [p] => decide (p.length = n.toNat)
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions, o.regions with
+  | [_], [p], [q] => q == p.map (fun b => BitVec.ofNat 8 (7*(b.toNat*70) + b.toNat*70/256))
+  | _, _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
+end own_open
+''')
 for n, (ps, body, post, _) in F.items():
     v = ['x', 'y'][:ps]
     (EX / f'{n}.json').write_text(json.dumps({'params': [{'kind': 'u32'}] * ps, 'returns': 'u32'}) + '\n')
@@ -48,6 +64,7 @@ from elftools.elf.elffile import ELFFile
 random.seed(1)
 with tempfile.TemporaryDirectory() as t:
     sp.run(['clang', '-Os', '-ffreestanding', '-fno-builtin', '-ffunction-sections', '-mgeneral-regs-only', '--target=aarch64-unknown-none-elf', '-c', O / 'own.c', '-o', f'{t}/o'], check=True)
+    sp.run(['ld.lld', '-static', '--gc-sections', '--build-id=none', '-z', 'max-page-size=4096', '-T', ROOT / 'bench/image.ld', '-e', 'own_open', '-u', 'own_open', f'{t}/o', '-o', EX / 'own_open.elf'], check=True)
     for n, (ps, _, _, m) in F.items():
         e = EX / f'{n}.elf'
         sp.run(['ld.lld', '-static', '--gc-sections', '--build-id=none', '-z', 'max-page-size=4096', '-T', ROOT / 'bench/image.ld', '-e', n, '-u', n, f'{t}/o', '-o', e], check=True)

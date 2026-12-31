@@ -1,8 +1,10 @@
 #!/bin/bash
 # Own controls. Scratch, not for merging. Arguments: names (default all)
-D=scratch/ex; W=$(mktemp -d); [ $# = 0 ] && set -- r_shift r_count q_turns r_scale own_scale own_loop
+D=scratch/ex; W=$(mktemp -d); [ $# = 0 ] && set -- r_shift r_count q_turns r_scale own_scale own_loop own_mixed
+E=examples/functions
 for n in "$@"; do
-  python3 -m tools.prove --elf $D/$n.elf --signature $D/$n.json --contract $D/$n.lean --name $n.contract --out $W/$n > $W/log 2>&1
+  D=scratch/ex; S=$D/$n; L=$D/$n.elf; [ -f $L ] || { S=$E/contracts/$n; L=$E/elf/$n.elf; }
+  python3 -m tools.prove --elf $L --signature $S.json --contract $S.lean --name $n.contract --out $W/$n > $W/log 2>&1
   python3 - "$n" "$W/log" <<'P' | tee -a $ADHOC_OUT/rows.txt
 import sys,json
 n,l=sys.argv[1:]; r={}
