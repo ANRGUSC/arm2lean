@@ -237,6 +237,10 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
   let width (x : Expr) : MetaM (Option Nat) := return (← widthOf? x).filter fun w => 8 ≤ w && w ≤ 64
   match p.getAppFnArgs with
   | (``Eq, #[_, a, b]) =>
+    -- bytes before the first `b` of a list
+    if let (true, (``List.getD, #[_, l, j, _])) := (neg, a.getAppFnArgs) then
+      let some first ← idxOf? l b | return none
+      return some #[leE j first]
     unless neg do return none
     let some w ← width a | return none
     let some T := solveFor? (bSub w a b) i w | return none
@@ -256,6 +260,12 @@ def boundsFrom (P i : Expr) : MetaM (Option (Array Expr)) := do
     let whole := if w < 64 && !y.containsFVar i.fvarId! then #[leE (wordNat i) (num w y)] else #[]
     return some (#[prev, leE (num w x) (num w y)] ++ whole)
   | _ => return none
+
+/-- A literal bound on the index above 32: from there on a summary is cheaper than the iterations. -/
+def longCount (b : Expr) : Bool :=
+  (b.find? fun e => e.isAppOfArity ``LE.le 4 && (offNat? e.appArg!).any (fun n => decide (32 ≤ n))).isSome
+where
+  offNat? (e : Expr) : Option Nat := natLit? e <|> if e.isAppOfArity ``BitVec.toNat 2 then wordLit? e.appArg! else none
 
 /-- Words that a value is shifted by, in these values. -/
 def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
@@ -357,7 +367,7 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
       if round == 5 then throwError "registers"
       p := { p with steps := ← steps.get }
     -- a loop whose number of iterations is a literal is unrolled
-    if decided && (← cands.get).all (!·.hasFVar) then return none
+    if decided && (← cands.get).all (!·.hasFVar) && !(← cands.get).any longCount then return none
     probing false
     let mut invs := #[]
     for b in ← cands.get do
