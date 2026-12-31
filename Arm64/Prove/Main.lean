@@ -1057,6 +1057,8 @@ def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
 
 /-- A use of a recursive definition at a record number that is a literal, or is one by a fact: with the literal. -/
 def atLiteral? (r : RecFact) : MetaM (Option Expr) := do
+  let fuel := (← fuelPos? r.fn).getD r.args.size
+  if r.args.zipIdx.any fun (a, i) => i != fuel && (natLit? a).isSome then return some (mkFVar r.h)
   for a in r.args do
     unless a.isAppOfArity ``BitVec.toNat 2 do continue
     let k := a.appArg!
@@ -1080,7 +1082,7 @@ partial def recAnswers (g : MVarId) (fuel : Nat := 24) : X (List (MVarId × Arra
     for r in ← recFacts do
       if fuel == 0 then break
       unless r.list.isFVar do continue
-      let lit := r.args.any fun a => (natLit? a).isSome
+      let lit := (((← fuelPos? r.fn).bind (r.args[·]?)).bind natLit?).isSome
       unless lit || known.any (fun (a, _, _) => a.containsFVar r.list.fvarId!) do continue
       let some h ← atLiteral? r | continue
       -- the fuel, if it is a variable

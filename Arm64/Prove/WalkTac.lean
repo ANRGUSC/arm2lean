@@ -35,6 +35,11 @@ def recFacts : MetaM (Array RecFact) := do
     out := out.push { h := d.fvarId, fn, args := a.getAppArgs, list := b.appArg! }
   return out
 
+/-- Which argument is the fuel: the one that the definition is by recursion on. -/
+def fuelPos? (fn : Name) : MetaM (Option Nat) := do
+  if let some i ← getStructuralRecArgPos? fn then return some i
+  return none
+
 def hasRec (e : Expr) : MetaM Bool := do
   let defs ← foldedDefs.get
   return (e.find? fun t => t.isConst && defs.contains t.constName!).isSome
@@ -115,7 +120,22 @@ def splitAll (g : MVarId) (h : Name) : MetaM (List MVarId) := do
 def openRec (g : MVarId) (r : RecFact) : MetaM (List MVarId) := do
   let old := (← g.getDecl).lctx
   let g ← g.withContext do
-    let (_, g) ← (← g.assert `hrec (← instantiateMVars (← r.h.getType)) (mkFVar r.h)).intro1P
+    let ty ← instantiateMVars (← r.h.getType)
+    -- a literal fuel would be unfolded to the end: only that it is a successor counts
+    let lit? := (← fuelPos? r.fn).bind fun i => (r.args[i]?.bind natLit?).map (i, ·)
+    let (g, h) ← match lit? with
+      | some (i, n + 1) => do
+        let p ← withLocalDeclD `m (mkConst ``Nat) fun m => do
+          let F := mkAppN (mkConst r.fn) (r.args.set! i (nAdd m 1))
+          mkForallFVars #[m] (← mkArrow (mkApp3 ty.getAppFn ty.appFn!.appFn!.appArg! F ty.appArg!) (← g.getType))
+        let m ← mkFreshExprSyntheticOpaqueMVar p
+        g.assign (mkApp2 m (mkNatLit n) (mkExpectedPropHint (mkFVar r.h) (((← instantiateForall p #[mkNatLit n]).bindingDomain!))))
+        let (_, g) ← m.mvarId!.introN 2 [`m, `hrec]
+        pure (g, none)
+      | _ => do pure (g, some ty)
+    let g ← match h with
+      | some ty => pure (← (← g.assert `hrec ty (mkFVar r.h)).intro1P).2
+      | none => pure g
     try g.clear r.h catch _ => pure g
   let gs ← runScript g (← `(tactic| simp only [$(mkIdent r.fn):ident, ↓reduceIte, Nat.reduceBEq, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at $(mkIdent `hrec):ident))
   let mut out := []
@@ -328,7 +348,8 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
   unless w.r.isAppOfArity ``regs 33 do return none
   let rs := w.r.getAppArgs
   for r in ← recFacts do
-    let some fuel := r.args.findIdx? (fun a => (natLit? a).isSome) | continue
+    let some fuel ← fuelPos? r.fn | continue
+    unless (r.args[fuel]?.bind natLit?).isSome do continue
     let some at_ := r.args.findIdx? (fun a => match linkOf? a with | some k => rs.any fun x => (x.find? (· == k)).isSome | none => false) | continue
     unless r.list.isFVar do continue
     let k0 := (r.args[at_]!).appArg!
@@ -399,8 +420,8 @@ partial def chosenEq (a b : Expr) : Y Expr := do
   if b.isAppOfArity ``ite 5 && !(a.isAppOfArity ``ite 5 && a.getArg! 1 == b.getArg! 1) then
     let #[α, p, i, x, y] := b.getAppArgs | throwError "choice"
     match ← decideP p with
-    | .yes h => return ← mkEqTrans (← chosenEq a x) (← mkEqSymm (mkAppN (mkConst ``ite_cond_eq_true [1]) #[α, p, i, x, y, h]))
-    | .no h => return ← mkEqTrans (← chosenEq a y) (← mkEqSymm (mkAppN (mkConst ``ite_cond_eq_false [1]) #[α, p, i, x, y, h]))
+    | .yes h => return ← mkEqTrans (← chosenEq a x) (← mkEqSymm (mkAppN (mkConst ``ite_eq_left_of_eq_true [1]) #[α, p, i, x, y, h]))
+    | .no h => return ← mkEqTrans (← chosenEq a y) (← mkEqSymm (mkAppN (mkConst ``ite_eq_right_of_eq_false [1]) #[α, p, i, x, y, h]))
     | .open_ => throwError "a choice that is open"
   wordEq a b
 /-- Contents with the same stores. -/
