@@ -1564,6 +1564,7 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
         let_expr Eq _ _ rhs := ← inferType pr | throwError "load"
         return (rhs, pr)
     if (← getThe ES).probing then return ← skip (← mkFreshExprSyntheticOpaqueMVar p)
+    unless (← foldedDefs.get).isEmpty do if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
     want (.vars (← smallVars off)) m!"load over a store at an unknown distance {off} {o}"
   | (``Mm.base, #[f]) =>
     if let (``fill, #[o, n, g, f0]) := f.getAppFnArgs then return ← filled o n g f0

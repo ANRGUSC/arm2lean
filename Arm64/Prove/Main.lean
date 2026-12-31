@@ -297,6 +297,8 @@ def stringFact (g : MVarId) (P : Expr) (h : Expr) : MetaM MVarId := g.withContex
     return (← (← g.assert `hlen t h').intro1P).2
   return g
 
+theorem not_or_mp {p q : Prop} (h : ¬ (p ∨ q)) : ¬ p ∧ ¬ q := ⟨fun x => h (.inl x), fun x => h (.inr x)⟩
+
 /-- Use a new fact: substitute a variable, or rewrite the state with it. `none` if it settles the goal. -/
 partial def absorb (g : MVarId) (h : FVarId) : X (Option MVarId) := do
   let g ← stringFact g (← g.withContext do instantiateMVars (← h.getType)) (mkFVar h)
@@ -315,6 +317,18 @@ where
     let g1 ← try g1.clear h catch _ => pure g1
     let some g2 ← absorb g1 h1 | return none
     if (← g2.getDecl).lctx.contains h2 then return ← absorb g2 h2 else return some g2
+  if !(← foldedDefs.get).isEmpty then
+    -- of two ways only one may be possible
+    let as (p : Expr) (pf : Expr) : X (Option MVarId) := do
+      let (h', g') ← (← g.assert `h p pf).intro1P
+      absorb (← try g'.clear h catch _ => pure g') h'
+    if P.isAppOfArity ``Or 2 then
+      let p := P.appFn!.appArg!; let q := P.appArg!
+      if let (some n, _) ← (omegaProve (mkNot q)).run #[] then return ← as p (mkApp4 (mkConst ``Or.resolve_right) p q (mkFVar h) n)
+      if let (some n, _) ← (omegaProve (mkNot p)).run #[] then return ← as q (mkApp4 (mkConst ``Or.resolve_left) p q (mkFVar h) n)
+    if let some q := P.not? then
+      if q.isAppOfArity ``Or 2 then
+        return ← as (mkAnd (mkNot (q.appFn!.appArg!)) (mkNot q.appArg!)) (mkApp3 (mkConst ``not_or_mp) (q.appFn!.appArg!) q.appArg! (mkFVar h))
   if let some q := P.not? then
     -- `¬ (A ∧ x = v)` where `A` holds for `v`
     if q.isAppOfArity ``And 2 then
@@ -558,7 +572,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
-  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead }
+  modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, atHead := st.atHead, walkHead := st.walkHead }
   g.assign h
 
 /-- Add the constant `n` of other environments, and all that it needs. The kernel checks each of them here. -/
@@ -613,10 +627,11 @@ def questionsOf (w : WPv) (r : RecFact) : MetaM (Array Expr) := do
         let n := Name.mkSimple s!"hrec{k}"
         g := (← (← g.assert n (← r.h.getType) (mkFVar r.h)).intro n).2
         ids := ids.push (mkIdent n)
-      let gs ← try runScript g (← postSimp ids) catch _ => pure []
-      let some g := gs.head? | return #[]
-      g.withContext do
-        return (questions (← instantiateMVars (← g.getType)) r.list).filter fun q => !(q.containsFVar ret.fvarId!) && !(q.containsFVar outs.fvarId!)
+      let gs ← try runScript g (← postSimp ids) catch ex => a64Log (fun _ => return s!"questions: {← ex.toMessageData.toString}"); pure []
+      let some last := gs.head? | return #[]
+      last.withContext do
+        a64Log fun _ => return s!"questions in {← ppExpr (← last.getType)}"
+        return (questions (← instantiateMVars (← last.getType)) r.list).filter fun q => !(q.containsFVar ret.fvarId!) && !(q.containsFVar outs.fvarId!)
 
 mutual
 /-- Run all paths, and `finish` each goal at the return address. After a split, each path is a theorem of its own. -/
@@ -630,7 +645,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     -- loops that follow the links of a recursive fact
     if !(← foldedDefs.get).isEmpty then
       if let some a := wordLit? w.pc then
-        if (← get).walkHead then modify fun s => { s with walkHead := false } else
+        unless (← get).walkHead do
           let ih? ← g.withContext do
             return (← getLCtx).decls.toList.reduceOption.reverse.find? fun d => d.type.isAppOfArity ``Below 2 && natLit? (d.type.getArg! 0) == some a
           if let some ih := ih? then
@@ -672,6 +687,8 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     let new ← match res with
       | .ok none => finish g; return
       | .ok (some new) =>
+        -- a split before this step leaves the goal at the head
+        modify fun s => { s with walkHead := false }
         let fresh := (← get).fresh
         let mut new' := #[]
         for g in new do

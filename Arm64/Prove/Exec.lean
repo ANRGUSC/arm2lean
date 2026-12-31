@@ -24,6 +24,9 @@ deriving instance ToExpr for Un
 deriving instance ToExpr for Flags
 deriving instance ToExpr for Instr
 
+/-- Recursive definitions of the contract, if the precondition was opened with them as they stand (`a64_pre`). -/
+initialize foldedDefs : IO.Ref (Array Name) ← IO.mkRef #[]
+
 structure Cx where
   image : Image
   imgE : Expr

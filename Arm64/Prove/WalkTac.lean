@@ -14,9 +14,6 @@ Only used where the precondition was opened with its recursive definitions as th
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
 
-/-- Recursive definitions of the contract, if the precondition was opened with them as they stand. -/
-initialize foldedDefs : IO.Ref (Array Name) ← IO.mkRef #[]
-
 def runScript (g : MVarId) (t : Syntax) : MetaM (List MVarId) := return (← Elab.runTactic g t).1
 
 /-- A fact `F .. = some l`. -/
@@ -120,7 +117,7 @@ def openRec (g : MVarId) (r : RecFact) : MetaM (List MVarId) := do
   let g ← g.withContext do
     let (_, g) ← (← g.assert `hrec (← instantiateMVars (← r.h.getType)) (mkFVar r.h)).intro1P
     try g.clear r.h catch _ => pure g
-  let gs ← runScript g (← `(tactic| simp only [$(mkIdent r.fn):ident, ↓reduceIte, Nat.reduceBEq, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at hrec))
+  let gs ← runScript g (← `(tactic| simp only [$(mkIdent r.fn):ident, ↓reduceIte, Nat.reduceBEq, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at $(mkIdent `hrec):ident))
   let mut out := []
   for g in gs do
     for g in ← splitAll g `hrec do
@@ -156,7 +153,7 @@ partial def factsOfRec (g : MVarId) : MetaM (List MVarId) := g.withContext do
       if some_ || (← isMatcherApp a) then
         let (_, g) ← (← g.assert `hrec ty d.toExpr).intro1P
         let g ← g.clear d.fvarId
-        let gs ← if some_ then runScript g (← `(tactic| rw [Option.isSome_iff_exists] at hrec)) else pure [g]
+        let gs ← if some_ then runScript g (← `(tactic| rw [Option.isSome_iff_exists] at $(mkIdent `hrec):ident)) else pure [g]
         let gs ← gs.flatMapM fun g => splitAll g `hrec
         return ← gs.flatMapM factsOfRec
   return [g]
@@ -266,6 +263,7 @@ def answer (q : Expr) : Y Simp.Result := do
         let h ← mkAppM ``mt #[← mkAppM ``Eq.mp #[← r.getProof], h]
         pure (some (← mkAppM ``Bool.of_not_eq_true #[h]))
       else pure none
+    if h?.isNone then a64Log fun _ => return s!"answer: open {← ppExpr r.expr}"
     let some h := h? | continue
     let some (_, _, v) := (← inferType h).eq? | continue
     let h := mkExpectedPropHint h (← mkEq px'.expr v)
@@ -299,6 +297,7 @@ def answer (q : Expr) : Y Simp.Result := do
             let no ← withLocalDeclD `hp (← mkEq (mkApp p y) (mkConst ``true)) fun hp => do
               mkLambdaFVars #[hp] ((← mkLambdaFVars #[hq] h).beta #[← mkEqMP (← r.getProof) (mkExpectedPropHint hp (← mkEq (mkApp p y).headBeta (mkConst ``true)))])
             return some (← mkLambdaFVars #[y, hy] no)
+    if h?.isNone then a64Log fun _ => return s!"answer: part open {← ppExpr s}, {facts.size} facts"
     let some h := h? | continue
     ts ← ts.add (.other (.mkSimple s!"answer{k}")) #[] (← mkAppM none_ #[h]); k := k + 1
   let c ← Simp.mkContext (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
@@ -336,6 +335,7 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
     let l0 := r.list
     let k0W := (r.args[at_]!).appFn!.appArg!
     let T ← qs r
+    if T.isEmpty then continue
     a64Log fun _ => return s!"walk {h}: {T.size} questions"
     -- facts about the list, and about the record number
     let mut found := #[]
@@ -378,6 +378,15 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
       let some r ← g.withContext do return (← recFacts).back? | throwError "walk"
       for g in ← openRec g r do
         let mut g := g
+        -- the only record there is
+        if let some k := (← g.getDecl).lctx.findFromUserName? `k |>.map (·.toExpr) then
+          if let (some h, _) ← g.withContext ((omegaProve (natEq (mkApp2 (mkConst ``BitVec.toNat) k0W k) (mkNatLit 0))).run #[]) then
+            let (e, h) ← g.withContext do
+              let e ← mkEq k (mkApp2 (mkConst ``BitVec.ofNat) k0W (mkNatLit 0))
+              let h ← mkExpectedTypeHint h (← mkEq (mkApp2 (mkConst ``BitVec.toNat) k0W k) (← mkAppM ``BitVec.toNat #[e.appArg!]))
+              return (e, ← mkExpectedTypeHint (← mkAppM ``BitVec.eq_of_toNat_eq #[h]) e)
+            let (f, g') ← (← g.assert `hk e h).intro1P
+            g ← subst g' f
         for d in ← g.withContext getLCtx do
           if let some g' ← (try splitChain g d.fvarId catch _ => return none) then g := g'
         out := out.push g
@@ -438,7 +447,8 @@ def closeWalk (g : MVarId) (w : WPv) (ih : LocalDecl) (misfit : IO.Ref Misfit) :
       match r? with
       | .ok pf => g.assign pf; return
       | .error m => why := m!"{why}\n{m}"
-    throwError "walk: {why}"
+    a64Log fun _ => return s!"walk: {← why.toString} {← ppGoal g}"
+    throwError "walk: no record fits"
   discard <| act.run #[]
 where
   fact (d : Expr) : Y (Option Expr) := do
