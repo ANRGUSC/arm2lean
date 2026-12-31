@@ -71,8 +71,8 @@ macro (priority := high) "prove_contract" : tactic => `(tactic| exact (no).elim)
                 self.assertEqual((rc, row['label'], row['cause']), (1, 'inconclusive', core.REFUSED), out)
                 self.assertIn(why, out)
 
-    def globals_tool(self, elf, t, more='', *args):
-        """The tool on a function without parameters that must return 5. Returns the row and the output."""
+    def globals_files(self, t, more=''):
+        """Signature and contract of a function without parameters that must return 5."""
         (t / 's.json').write_text('{"params": [], "returns": "u32"}')
         (t / 'c.lean').write_text(f"""import CC2Lean
 open CC2Lean
@@ -84,6 +84,10 @@ def post (_ : In) (o : Out) : Bool := o.ret.toNat == 5
 def contract : Contract := ⟨pre, post⟩
 end g
 {more}""")
+
+    def globals_tool(self, elf, t, more='', *args):
+        """The tool on such a function. Returns the row and the output."""
+        self.globals_files(t, more)
         r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
                             '--name', 'g.contract', '--out', t, *args], cwd=ROOT, capture_output=True, text=True)
         last = r.stdout.strip().split('\n')[-1]
@@ -162,6 +166,20 @@ end Proof.Image
                 text = (t / 'Proof/Image_callable.lean').read_text()
                 self.assertIn('CallableStartData image startData', text)
                 self.assertNotIn('callable_contract', text)  # no search took part
+
+    def test_start_data_with_a_given_witness_on_it(self):
+        """A given input whose return address lies in start data that the function never reaches: it fits beside the image as
+        `Callable` sees it, and not beside the start data. The row is `conditional` and says so."""
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            self.globals_files(t)
+            _, before = core.prepare(t, ROOT / 'tests/fixtures/startdata/next_step.elf', json.loads((t / 's.json').read_text()), t / 'c.lean',
+                                     'Proof.Image', 'Proof.Contract')
+            chunk = re.search(r'def startData : List Chunk := \[⟨(0x[0-9a-f]+)#64, 16, ', (t / 'Proof/Image.lean').read_text())
+            ret = int(chunk.group(1), 16) + 8  # in `spare`
+            row, out, _ = core.decide(t, 'Proof.Image', 'Proof.Contract', 'g.contract', before, call=([], [], [], 0x50002000, ret))
+            self.assertEqual((row['label'], row['claim'], row['callable'], row.get('start'), row.get('not_start_data')),
+                             ('conditional', 'meets', True, core.NO_ROOM, REACHED), out)
 
     def test_start_data_in_a_row(self):
         """The row driver, bench/prove.py, on a cohort of one function that is written here: `add_pace` adds a global with a start
