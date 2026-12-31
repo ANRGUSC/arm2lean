@@ -32,3 +32,12 @@ part_start part_start proved
 turn_few turn_few proved
 turn_long turn_long proved
 turn_start turn_start proved
+quot_few quot_few proved
+quot_long quot_long proved
+quot_start quot_start proved
+comb_few comb_few proved
+comb_long comb_long proved
+comb_start comb_start proved
+pick_few pick_few proved
+pick_long pick_long proved
+pick_start pick_start proved

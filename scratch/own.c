@@ -68,3 +68,7 @@ DUO(cube, c * c * c)
 DUO(hash, (c * 0x9E3779B1u) >> 27)
 DUO(part, 5040u / c)
 DUO(turn, (c * c + 7) % 11u)
+/* fourth batch: the claim is linear in the end value, the code gets there in a way that is only easy for a known count */
+DUO(quot, (c * c + c) / (c + 1))
+DUO(comb, c ^ 0xffu)
+DUO(pick, (c & 0x55u) + (c & 0xaau))
