@@ -25,7 +25,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 20 example functions
+python3 examples/functions/run.py                    # all 19 example functions
 ```
 
 ## How it works
@@ -58,7 +58,7 @@ python3 examples/functions/run.py                    # all 20 example functions
    the loop: registers that grow by a constant per iteration, as 64-bit words or in their lower part with 0 or anything above it, other registers that can hold
    anything, at most one store per segment and iteration, each next to the last one, and bounds on `i` read off the condition to stay in the
    loop. `fill off n g f` describes what such a loop has stored: `n` bytes from `off` on are a function `g` of the index, the others are as before.
-   If a bound is missing and a register of the loop is shifted by an unknown small word, the path is split on that word first (`wipe_front`).
+   If a bound is missing and a register of the loop is shifted by an unknown small word, the path is split on that word first.
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
    last resort: loops are unrolled first. The proof starts again with summaries if that fails, or as soon as a path comes back to a loop whose exit was open, that has
    a summary and that nothing bounds by 64 iterations; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
