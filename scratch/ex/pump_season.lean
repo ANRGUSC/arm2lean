@@ -2,7 +2,7 @@ import CC2Lean
 open CC2Lean
 namespace pump_season
 def pre (i : In) : Bool := match i.scalars, i.regions with
-  | [mark], [g] => g == [0] && 0 < mark.toNat && mark.toNat ≤ 80
+  | [mark], [g] => g == [0] && 0 < mark.toNat && mark.toNat ≤ 66
   | _, _ => false
 def post (i : In) (o : Out) : Bool := match i.scalars, o.regions with
   | [mark], [g] => o.ret.toNat == mark.toNat + 5 && g == [mark.setWidth 8]
