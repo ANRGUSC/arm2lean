@@ -27,3 +27,5 @@ void take_inverted(uint8_t *to, const uint8_t *from, uint32_t len) { while (len-
 void keep_bits(uint8_t *p, uint32_t len, uint8_t bits) { for (uint32_t k = 0; k != len; k++) p[k] &= bits; }
 /* all but the last 1, 2, 4 .. 32 bytes of a buffer of any length: the count holds a shift by an argument */
 void wipe_front(uint8_t *p, uint64_t len, uint8_t order, uint8_t v) { for (uint64_t n = len - (UINT64_C(1) << order), i = 0; i < n; i++) p[i] = v; }
+/* a loop that data ends: the place of the first byte with this value, which the caller promises is there */
+uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }

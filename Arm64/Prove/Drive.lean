@@ -538,13 +538,13 @@ def firstFacts : MetaM (List (Expr × Array FVarId)) := do
 initialize withSummaries : IO.Ref Bool ← IO.mkRef false
 
 /-- Linear arithmetic with all facts of the context. Words are read as numbers. -/
-def omegaProveIn (p : Expr) : Y (Option Expr) := do
+def omegaProveIn (p : Expr) (first : List (Expr × Array FVarId)) : Y (Option Expr) := do
   modifyThe ES fun s => { s with omegas := s.omegas + 1 }
   -- debugging: a call that never comes back is the last line
   if (← IO.getEnv "A64OMEGA").isSome then a64Log fun _ => return s!"{← IO.monoMsNow} omega? {((toString (← ppExpr p)).replace "\n" " ").take 220}"
   -- only facts that are linked to the goal through common variables
   let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
-  let mut left := (← firstFacts) ++ (← natFacts)
+  let mut left := first ++ (← natFacts)
   let mut fs : List Expr := []
   if known.isEmpty then fs := left.map (·.1) else
     let mut more := true
@@ -573,7 +573,7 @@ def omegaProveIn (p : Expr) : Y (Option Expr) := do
     if fs.length < 6 then return none
     let mut known : FVarIdSet := (collectFVars {} (← instantiateMVars p)).fvarSet
     let mut near := []
-    let all := (← firstFacts) ++ (← natFacts)
+    let all := first ++ (← natFacts)
     for _ in [0:3] do
       for (e, vs) in all do
         if vs.size ≤ 2 && vs.any known.contains && !near.contains e then
@@ -808,7 +808,13 @@ where
 kernel meets two copies of one, it can compare them part by part along every way through them, and then it does not come back. The name of a lemma
 is compared at once. Without summaries the proofs stay in place, as they were. -/
 def omegaProve (p : Expr) : Y (Option Expr) := do
-  let some h ← omegaProveIn p | return none
+  let h? ← match ← omegaProveIn p [] with
+    | some h => pure (some h)
+    | none => do
+      -- what the bytes of a list say about the first of a kind, only where the rest doesn't settle it
+      let first ← firstFacts
+      if first.isEmpty then pure none else omegaProveIn p first
+  let some h := h? | return none
   unless ← withSummaries.get do return some h
   let h ← instantiateMVars h; let ty ← instantiateMVars p
   if h.approxDepth < 12 || h.hasMVar || ty.hasMVar then return some h
