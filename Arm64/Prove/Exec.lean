@@ -74,6 +74,10 @@ structure ES where
   hopeless : List Nat := []
   /-- loops on this path that have a summary and are unrolled: a branch in each, and the bound on its iterations -/
   passed : List (Nat × Nat) := []
+  /-- how often this path came to the head of each loop after it had unrolled a loop with a summary -/
+  turns : Std.HashMap Nat Nat := {}
+  /-- the run that goes on unrolling whatever comes after a loop that was unrolled, as before the rule of `LoopLater.lean` -/
+  noLater : Bool := false
   nat : Std.HashMap FVarId (Expr × Array FVarId) := {}
   /-- in a thread of its own: the environments of the threads that it started and that are done -/
   envs : Option (Array Environment) := none
@@ -134,10 +138,18 @@ partial def chunkByte? (c j : Expr) : Option Nat := do
   let b ← go blocks (j / 1024)
   return (b >>> (8 * (j % 1024))) % 256
 
+/-- Whether a load has read writable data of the image as the call finds it. Only a hint for the order of work (`a64_run`): nothing
+that is proved depends on it. -/
+initialize startRead : IO.Ref Bool ← IO.mkRef false
+/-- Contents of writable data of the image at the call: the bytes of the ELF, or the unknown `fD k` in the claim for any start data.
+The stack is a variable without an argument, a region is a function of its list. -/
+def isStartData (f : Expr) : Bool := f.isAppOfArity ``Chunk.byte 1 || (f.getAppFn.isFVar && f.getAppNumArgs == 1)
+
 /-- Byte `j` of a memory content, for literal `j`. -/
 partial def byteAt (m : Expr) (j : Nat) : MetaM (Option Expr) := do
   match m.getAppFnArgs with
   | (``Mm.base, #[f]) =>
+    if isStartData f then startRead.set true
     let v := (mkApp f (mkNatLit j)).headBeta
     if v.isAppOfArity ``Chunk.byte 2 then
       if let some b := chunkByte? (v.appFn!.appArg!) (v.appArg!) then

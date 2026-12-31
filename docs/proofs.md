@@ -11,12 +11,64 @@ contract allows fits into memory. It looks for one at the edges of the types, or
 
 **Globals.** `MeetsContract` starts with the values that the ELF gives to writable globals. If the image has such data, the tool first tries
 `MeetsContractAnyData` (`Arm64/Machine/AnyData.lean`): the same claim for any bytes in them, from which `MeetsContract` follows. Only that one is
-`unconditional`. If only `MeetsContract` can be proved, the label is `conditional`, with the cause "start values of globals".
+`unconditional`.
+
+**Start data** (second class of scorecard v1.1, added on 2026-12-31, after development results were known). If only `MeetsContract` can be
+proved, the tool derives one more theorem from it, `MeetsContractStartData image startData signature contract`
+(`Arm64/Machine/StartData.lean`). It is `MeetsContractAnyData` with exactly one more premise: every chunk of `startData` holds its start
+value at entry. `startData` is a constant of the generated image module: every allocated, writable, non-empty section of the ELF, whole
+(`.data` with its bytes, `.bss` as zeros), whatever the function reaches. The importer writes it from the ELF alone, the second reader
+compares it with the section headers and the load segments, and no hand takes part. The label is `start-data`, and it is counted beside
+`unconditional`, never added to it.
+- The step from `MeetsContract` is the lemma `MeetsContract.startData`. Its side condition, that every byte `MeetsContract` fixes lies in a
+  writable section with the same value, is evaluated by the kernel. `MeetsContract` fixes fewer bytes (only the ranges that the function
+  reaches), so it is the stronger theorem; its premise differs from function to function, which is why it is not the class.
+- A `start-data` row also needs `CallableStartData image startData signature contract`: some allowed input fits into memory beside the image
+  and beside all start data, so an entry state that meets every premise exists (`CallableStartData.entry`). A placement with a region on a
+  writable byte that the function never reaches is outside the theorem. The input is the one the driver was given (every cohort row: the
+  smallest of the frozen samples at its addresses; `--witness`), checked by the kernel, or else one that Lean finds at the edges of the types.
+- What the theorem covers: a call in a state where the image's writable memory is as the ELF sets it. It says nothing about other start
+  states. Nothing shows that a caller is in such a state, and a function that changes this memory (a counter, an allocator) leaves the
+  premise false for its next call.
+- Cost of the side condition in the kernel: zeros are compared by their bounds, stored bytes block by block where a reached range starts a
+  whole number of 1024-byte blocks into its section (64 KB of nonzero bytes: 0.6 s for the whole file on a hosted runner), and one by one
+  otherwise (60 KB: 22 s and 3.3 GB). The step runs in the 15 s that the tool keeps back, so a function that reaches tens of kilobytes of
+  initialised data from the middle of a section stays `conditional`, with `start` = "time limit".
+- Anything else stays `conditional` and is never counted. The row says why in `not_start_data` and `start`: a reached range holds bytes
+  outside the writable sections (padding between two sections that the importer joined into one range), no input was shown to fit, the
+  ELF has no usable list (a thread-local, unloaded or overlapping writable section, see `with_local.c`), the small theorems ran out of time, or Lean refused
+  the witness for another reason (that would be a fault of the tool, and the row says so instead of "no input").
+- An ELF without a usable list is not refused. The importer writes a note with the reason in place of the list, the second reader accepts exactly that
+  note, and only if it finds no list itself, and the claims are tried as for any image: `unconditional` stays possible, `start-data` is not.
+- Rows with `start-data` or `conditional` record in `any_data` why the stronger claim was not proved. A limit there means that nobody knows
+  whether it holds.
+
+**Order of the two claims.** The stronger claim comes first (`prove_contract_early`). If unrolling its loops (10.) fails and has read a byte of writable data as
+the call finds it, an unknown byte in that claim, its run with loop summaries waits. `MeetsContract` is tried next, then the small theorems for its label, and
+then the stronger claim once more, with summaries from the start (`prove_contract_summaries`) and the time that is left; the row has the seconds of that last attempt
+as `upgrade_seconds`. It is the same run for a stronger claim, so it is not started if less time is left than that run took for `MeetsContract` (`upgrade_needs`): then
+`upgrade_seconds` is 0, and the stronger claim has failed without summaries and had no time with them. Unrolling is never put off: if the rule for later loops (10.) has stopped the
+first run, a second one unrolls without that rule before the summaries wait (`note_bytes`). A first attempt that reads no start data, or that needs no summaries, has the
+same runs as `prove_contract`.
+
+The summaries wait only where unrolling has failed. If the first run was stopped because a loop has a summary and no small bound on its iterations (10.), nothing
+has failed yet and the stronger claim needs its summaries in any case: they follow at once in the same attempt, as in `prove_contract`, and `MeetsContract` comes only if they
+fail (`veil_third`). In `veil_peek` unrolling does fail, at a goal about a short buffer, so its summaries wait.
+
+What this order costs: a stronger claim that reads start data, whose loops all have small bounds or literal counts, that unrolling doesn't prove and summaries do. Then a run of about
+the same length for `MeetsContract` comes first, so at most about half of the 285 s (300 s less the 15 s kept back) is left: a run with summaries of more than about 140 s, less when
+unrolling took long before it failed, is not finished for the stronger claim. The label is then `start-data` where it could have been `unconditional`; `upgrade_needs` above the time
+that was left shows such a row. If the attempt at `MeetsContract` fails, the stronger claim still gets its summaries in the time that is left; if it runs into the time limit, no time is
+left and neither claim is proved, also where the summaries would have proved the stronger one. No development function that was proved before is of this kind.
 
 **The judge.** A contract is a Lean file, and a Lean file can change what later text means, `#print axioms` included. So the label doesn't come from
 Lean's output. `checkproof` (`CheckMain.lean`), a separate process, reads the compiled theorem as plain constants, without the contract's syntax or
 initialisers. It has the kernel check the image, the contract and the proof again on top of the library alone, compares the type of the
-theorem as an expression with the claim about the image, signature and contract of the expected modules, and collects the axioms itself. Hashes show that
+theorem as an expression with the claims about the image, signature and contract of the expected modules, collects the axioms itself and
+decides the label (`label` in `CheckMain.lean`; the Python driver copies it). `start-data` is the label of the one statement above with the
+generated list, judged together with its witness. The same statement with any other list (a part of it, a longer one, an equal one under
+another name) or a claim behind extra hypotheses is `conditional`, with the reason in its line. Three lemmas beside `label` are checked at
+every build: `start-data` is given to that statement only, the two older claims are labelled as before, and nothing else is `unconditional`. Hashes show that
 the compiled library, the judge and the image didn't change while the contract was compiled. A contract still runs as code while Lean
 compiles it, so compile only contracts that you would run.
 
@@ -25,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 20 example functions
+python3 examples/functions/run.py                    # all 27 example functions
 ```
 
 ## How it works
@@ -60,10 +112,36 @@ python3 examples/functions/run.py                    # all 20 example functions
    loop. `fill off n g f` describes what such a loop has stored: `n` bytes from `off` on are a function `g` of the index, the others are as before.
    If a bound is missing and a register that the loop changes holds a shift by an unknown small word, the path is split on that word first (`wipe_front`).
    That does not look at a limit that stays fixed in the loop, and if the count is a literal after the split, the loop is unrolled like any other
-   literal count: a count of `512 << k` runs into the time limit either way. If an address in the loop depends on an open condition, the path is split on that.
+   literal count, or summarised from 32 iterations on if the first run failed: counts of 300 or `512 << k` still ran into the time limit. If an address in the loop depends on an open condition, the path is split on that.
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
    last resort: loops are unrolled first. The proof starts again with summaries if that fails and the image has a loop of this shape, or as soon as a path comes back to a
-   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+   loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path. A later loop whose count is a literal on each path counts too (`LoopLater.lean`): a path that
+   has unrolled a loop with a summary counts how often it comes to the head of each later loop, and when the bound of the loops before times these turns passes 64 and
+   the later loop has a summary as well, the proof starts again with summaries (two copies over one length are of this kind: `relay_bytes`). If that run fails
+   and this rule had asked for one, a third run unrolls as before this rule, in the time that is left (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries of the
+   run that gave the proof (0 if it unrolled) and the trial runs of all its runs. In
+   the run with summaries, long proofs by linear arithmetic become lemmas of their own: the kernel can take forever to compare two copies of one.
+
+11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
+   without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is
+   not built entry by entry. The inputs are cut into blocks of `2 ^ o` consecutive values. Inside a block the index runs through consecutive
+   entries, so the block of the truth table is a stretch of the table's bit planes, and the kernel compares stretches (`TV.blk`): one pass over
+   the entries to check the planes, one pass over the blocks. What it needs: one input word; the index is `q + S * (base + low bits)`, where `base`
+   depends on the high bits only, through a first table or directly (both are guessed from the terms and proved by linear arithmetic over the
+   equations of the terms, after every remainder that changes nothing is said to change nothing: `modFree`); what is done with the entry afterwards (more reads, sums, bit fields) is a function of the index alone.
+   The bytes of each table are one number (`Packed`), a read is a shift and a mask (`rdT`), because a read through the image's list of blocks
+   costs the kernel thousands of steps. The kernel keeps every number of one check until the check ends, so entries (512 at a time), blocks (128)
+   and the comparisons of a goal over more than 20 input bits are theorems of their own. Facts of the context about values read from the image are
+   left out of such a goal: they follow from the image.
+   Around it: a value read from a table is at most the table's largest entry (`packed_le`, in stretches of 1024 entries), which bounds the index
+   into the next table; a table inside one piece of the image needs no enumeration to be in the image (`codeHas_tab`); the index of a long table is
+   bounded from the bounds of its parts, one lemma per operation (`numberUpper`), before any search; a fact about a shifted word
+   (`x >>> 16 ≤ 16`, `x >>> 14 = 0`) bounds the word; signed comparisons with a literal are read by the truth tables.
+   A contract is also evaluated as it stands by bounds (`bProp`, `bBool`, `bNat`): comparisons of a number with literals are decided when its
+   proved bounds lie on one side of the literal, an `if` is followed when its condition is decided or when both cases give the same value, a list is
+   gone through one element at a time. This closes the goal for inputs beyond every range that a contract lists, without any table of inputs.
+   Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
+   `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -71,7 +149,7 @@ the tool reports the cause.
 ## Results
 
 `evidence/proofs-dev.json` has the label, claim, time, memory, axioms or cause for each of the 50 development functions, with the hashes of ELF, signature and contract, the commits of prover and runner, and the limits. Labels are `unconditional` (proved, and
-not empty), `conditional` (proved for the start values of globals in the ELF only), `contradicted` (the negation is proved: the code disagrees with its documentation) and `inconclusive`. Counts are in
+not empty), `start-data` (proved from the start data of the whole image, see above), `conditional` (proved under another premise about the image's data; not counted), `contradicted` (the negation is proved: the code disagrees with its documentation) and `inconclusive`. Counts are in
 its `totals`.
 
 ```sh
@@ -99,12 +177,18 @@ inputs written by hand; like the contracts it is not in this repository.
 - A loop with an unknown number of iterations has a summary if its registers and stores have the shape described above, it stays inside a
   stretch of at most 64 instructions, calls nothing, leaves the exclusive monitor alone, and is left by a comparison that is linear in the index.
   Fills, copies and bytewise changes in place are of this kind (`number_bytes`, `take_inverted`, `keep_bits`, for buffers of any length). There is no summary for a
-  value that is built up over the iterations (a sum, a checksum), for a loop that data ends, except a search for the first 0 of a string whose length the contract states with `List.idxOf`, for several stores to one
+  value that is built up over the iterations (a sum, a checksum), for a loop that data ends, except a search for the first byte of a kind whose place the contract states with `List.idxOf` (a terminator is one case, `find_first` another), for several stores to one
   segment in one iteration (STP too), or for a load of what the same loop has stored. A contract about stored values wider than a byte was not tried.
 - Loops without a summary need a bound that follows from the contract and are unrolled, one path per count. Several consecutive ones with
   independent counts up to 64 or more exceed the 5 minutes.
 - A result that depends on more than 24 input bits through a table or a mix of sums and bit operations stays open.
-- Tables at an index that isn't bounded, for example by a first table, are not supported.
+- Tables at an index of more than 12 bits need the block rule: one input word of at most 22 bits after the facts, an index that is linear in the low
+  bits and in the entry of at most one first table, strides that divide, tables inside one piece of the image. A table at an index that mixes two
+  inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
+- A contract that lists thousands of runs or ranges costs one truth table per comparison (262 KB each at 21 input bits); several thousand
+  don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
+  other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
   size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.

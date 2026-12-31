@@ -1,9 +1,10 @@
 """The proof tool: a theorem about no input doesn't count, limits are enforced, the image is compared with the ELF."""
-import json, pathlib, shutil, subprocess, sys, tempfile, unittest
+import hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 EX = ROOT / 'examples/functions'
+REACHED = 'premise: start values of the ranges that this function reaches, not of every writable section'
 try:
     from tools.prove import core
     READY = bool(shutil.which('lean')) and (ROOT / '.lake/build/lib/lean/Arm64/Prove.olean').exists() and core.JUDGE.exists()
@@ -70,14 +71,10 @@ macro (priority := high) "prove_contract" : tactic => `(tactic| exact (no).elim)
                 self.assertEqual((rc, row['label'], row['cause']), (1, 'inconclusive', core.REFUSED), out)
                 self.assertIn(why, out)
 
-    def test_start_values_of_globals(self):
-        """`once_at_start` returns a global that it then changes: proved for its start value in the ELF only."""
-        with tempfile.TemporaryDirectory() as t:
-            t = pathlib.Path(t)
-            for name, want in (('once_at_start', 'conditional'), ('writes_first', 'unconditional')):
-                with self.subTest(name):
-                    (t / 's.json').write_text('{"params": [], "returns": "u32"}')
-                    (t / 'c.lean').write_text(f"""import CC2Lean
+    def globals_files(self, t, more=''):
+        """Signature and contract of a function without parameters that must return 5."""
+        (t / 's.json').write_text('{"params": [], "returns": "u32"}')
+        (t / 'c.lean').write_text(f"""import CC2Lean
 open CC2Lean
 namespace g
 def pre (i : In) : Bool := match i.scalars, i.regions with
@@ -86,11 +83,406 @@ def pre (i : In) : Bool := match i.scalars, i.regions with
 def post (_ : In) (o : Out) : Bool := o.ret.toNat == 5
 def contract : Contract := ⟨pre, post⟩
 end g
+{more}""")
+
+    def globals_tool(self, elf, t, more='', *args):
+        """The tool on such a function. Returns the row and the output."""
+        self.globals_files(t, more)
+        r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+                            '--name', 'g.contract', '--out', t, *args], cwd=ROOT, capture_output=True, text=True)
+        last = r.stdout.strip().split('\n')[-1]
+        return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+
+    def test_start_values_of_globals(self):
+        """`once_at_start` returns a global that it then changes: proved from the start data of the image only (scorecard v1.1;
+        the label was `conditional` before the class existed). `writes_first` needs no start value."""
+        for name, want in (('once_at_start', 'start-data'), ('writes_first', 'unconditional')):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                row, out = self.globals_tool(ROOT / f'tests/fixtures/globals/{name}.elf', pathlib.Path(t))
+                self.assertEqual(row['label'], want, out)
+
+    def test_start_data(self):
+        """The class `start-data` is one statement: the claim for any data plus the premise that the generated list of every
+        writable section holds its start values. Whatever else is proved is `conditional`, and the judge says why."""
+        import importer  # tools/cohort is on the path through tools.prove.core
+        elf = ROOT / 'tests/fixtures/startdata/next_step.elf'
+        im = importer.Image(elf).explore()
+        reached = sum(r['size'] for r in im.summary()['ranges'] if r['writable'])
+        self.assertGreater(sum(n for _, n in im.start_data()), reached)  # the premise is about more than the function reaches
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            row, out = self.globals_tool(elf, t)
+            self.assertEqual((row['label'], row['claim'], row['callable'], bool(row['any_data'])), ('start-data', 'meets start data', True, True), out)
+            self.assertNotIn('start', row)
+            own = [('Proof.Image_start', 'Proof.Image.start'), ('Proof.Image_meets', 'Proof.Image.meets'), ('Proof.Image_callable', 'Proof.Image.callable')]
+            judge = lambda thms: core.judge(t, 'Proof.Image', 'Proof.Contract', 'g.contract', thms, core.fingerprint(t, 'Proof.Image'))
+            got, o, _ = judge(own)
+            self.assertEqual([r[:4] for r in got], [('meets start data', 'data', 'start-data', '-'), ('meets', 'data', 'conditional', REACHED),
+                                                    ('callable start data', 'data', '-', '-')], o)
+            # without its witness the same theorem is not in the class
+            got, o, _ = judge(own[:2])
+            self.assertEqual(got[0][:4], ('meets start data', 'data', 'conditional', 'no input is shown to fit beside the start data'), o)
+            other, extra = 'premise: a list that is not the generated start data', 'premise: hypotheses in front of the claim'
+            hand = {
+                'the ranges that the function reaches':
+                    ('theorem t : MeetsContractStartData image image.data signature g.contract :=\n  MeetsContract.startData (by decide +kernel) meets',
+                     'meets other data', other),
+                'the start data and one chunk more':
+                    ('theorem t : MeetsContractStartData image (startData ++ [⟨0x30000000#64, 1, []⟩]) signature g.contract :=\n'
+                     '  start.mono (fun _ h => List.mem_append_left _ h)', 'meets other data', other),
+                'an equal list under another name':
+                    ('def mine : List Chunk := startData\ntheorem t : MeetsContractStartData image mine signature g.contract := start',
+                     'meets other data', other),
+                'one more hypothesis':
+                    ('theorem t (_ : image.entry = 0#64) : MeetsContractStartData image startData signature g.contract := start',
+                     'meets under hypotheses', extra),
+                'a hypothesis in front of the claim for any data':
+                    ('theorem t (h : MeetsContractAnyData image signature g.contract) : MeetsContractAnyData image signature g.contract := h',
+                     'meets under hypotheses', extra)}
+            for k, (what, (body, claim, why)) in enumerate(hand.items()):
+                with self.subTest(what):
+                    mod = f'Proof.Hand{k}'
+                    o, _, _, failed = core.compile_module(t, mod, f"""import Arm64.Prove
+import Proof.Image_start
+namespace Proof.Image
+open Arm64.Machine
+{body}
+end Proof.Image
+""", 120)
+                    self.assertIsNone(failed, o)
+                    got, o, _ = judge([(mod, 'Proof.Image.t')] + own)
+                    self.assertEqual(got[0][:4], (claim, 'data', 'conditional', why), o)
+                    self.assertEqual(got[1][2], 'start-data', o)  # the tool's own theorem beside it is judged as before
+
+    def test_start_data_with_a_given_witness(self):
+        """An input that the caller names instead of one that Lean looks for: the witness beside the start data is then a term
+        written by the driver, in a module of its own with other imports. That is how every cohort row gets its witness."""
+        for elf in ('globals/once_at_start', 'startdata/next_step'):
+            with self.subTest(elf), tempfile.TemporaryDirectory() as t:
+                t = pathlib.Path(t)
+                row, out = self.globals_tool(ROOT / f'tests/fixtures/{elf}.elf', t, '', '--witness', '{"scalars": [], "regions": []}')
+                self.assertEqual((row['label'], row['claim'], row['callable']), ('start-data', 'meets start data', True), out)
+                self.assertNotIn('start', row)
+                text = (t / 'Proof/Image_callable.lean').read_text()
+                self.assertIn('CallableStartData image startData', text)
+                self.assertNotIn('callable_contract', text)  # no search took part
+
+    def test_start_data_with_a_given_witness_on_it(self):
+        """A given input whose return address lies in start data that the function never reaches: it fits beside the image as
+        `Callable` sees it, and not beside the start data. The row is `conditional` and says so."""
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            self.globals_files(t)
+            _, before = core.prepare(t, ROOT / 'tests/fixtures/startdata/next_step.elf', json.loads((t / 's.json').read_text()), t / 'c.lean',
+                                     'Proof.Image', 'Proof.Contract')
+            chunk = re.search(r'def startData : List Chunk := \[⟨(0x[0-9a-f]+)#64, 16, ', (t / 'Proof/Image.lean').read_text())
+            ret = int(chunk.group(1), 16) + 8  # in `spare`
+            row, out, _ = core.decide(t, 'Proof.Image', 'Proof.Contract', 'g.contract', before, call=([], [], [], 0x50002000, ret))
+            self.assertEqual((row['label'], row['claim'], row['callable'], row.get('start'), row.get('not_start_data')),
+                             ('conditional', 'meets', True, core.NO_ROOM, REACHED), out)
+
+    def test_start_data_in_a_row(self):
+        """The row driver, bench/prove.py, on a cohort of one function that is written here: `add_pace` adds a global with a start
+        value to its argument and then changes it. The driver takes the witness from the sample file, as for every cohort row. The
+        row is `start-data`, and the totals keep the class apart from `unconditional`."""
+        try:
+            import unicorn  # noqa: F401  (tools/cohort/calls.py lays out the call of a sample with it)
+        except ImportError:
+            if os.environ.get('CI'):
+                raise
+            self.skipTest('needs unicorn')
+        elf = ROOT / 'tests/fixtures/startdata/add_pace.elf'
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            con = t / 'cohort/contracts/fixture/F01'
+            for d in (con, t / 'cohort/samples', t / 'evidence', t / 'work/F01'):
+                d.mkdir(parents=True)
+            (t / 'cohort/fixture.json').write_text(json.dumps({'cohort': 'one function of tests/fixtures/startdata', 'functions': [{'id': 'F01'}]}))
+            (con / 'contract.json').write_text('{"params": [{"kind": "u32"}], "returns": "u32"}')
+            (con / 'Contract.lean').write_text("""import CC2Lean
+open CC2Lean
+namespace F01
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [_], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [x], [] => o.ret.toNat == (x.toNat + 5) % 2 ^ 32
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+end F01
 """)
-                    r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/globals/{name}.elf',
-                                        '--signature', t / 's.json', '--contract', t / 'c.lean', '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
-                    last = r.stdout.strip().split('\n')[-1]
-                    self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], want, r.stdout + r.stderr)
+            (t / 'cohort/samples/F01.bin').write_bytes(b''.join(struct.pack('<Q', 0x1234 + 77 * k) for k in range(200)))
+            shutil.copy(elf, t / 'work/F01/image.elf')
+            (t / 'evidence/manifest-fixture.json').write_text(json.dumps({'images': {'F01': {'elf_sha256': hashlib.sha256(elf.read_bytes()).hexdigest()}}}))
+            env = dict(os.environ, CC2LEAN_COHORT=str(t / 'cohort'), CC2LEAN_SIDE='fixture', ARM2LEAN_EVIDENCE=str(t / 'evidence'),
+                       ARM2LEAN_WORK=str(t / 'work'))
+            env.pop('CC2LEAN_COUNTEREXAMPLES', None)
+            r = subprocess.run([sys.executable, ROOT / 'bench/prove.py', 'F01'], cwd=ROOT, capture_output=True, text=True, env=env)
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
+            proofs = t / 'work/proofs/F01'
+            for f in [proofs / 'messages.txt', proofs / 'error.txt', *sorted(proofs.glob('Cohort/A64/*.out'))]:
+                out += f'\n--- {f.name}\n{f.read_text()}' if f.exists() else ''
+            got = json.loads((t / 'evidence/proofs-fixture.json').read_text())
+            row, total = got['functions']['F01'], got['totals']
+            self.assertEqual((row['label'], row.get('claim'), row.get('callable'), row.get('writable_data'), bool(row.get('any_data'))),
+                             ('start-data', 'meets start data', True, True, True), out)
+            self.assertNotIn('start', row)
+            self.assertEqual(set(row['axioms']) - core.AXIOMS, set())
+            self.assertEqual((total['start_data'], total['measure4_unconditional'], total['measure6_samples_accepted'], total['conditional']),
+                             (1, 0, 0, 0))
+            text = (proofs / 'Cohort/A64/F01_callable.lean').read_text()
+            self.assertIn('CallableStartData image startData', text)
+            self.assertIn('0x1234#64', text)  # the input of the first sample: all of them are as small
+            self.assertNotIn('callable_contract', text)
+            # the scorecard row: three separate numbers, and no sample counts for a theorem with a premise
+            r = subprocess.run([sys.executable, ROOT / 'bench/row.py', '--commit', '0' * 40, '--side', 'fixture', '--out', t / 'row.json'],
+                               cwd=ROOT, capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            card = json.loads((t / 'row.json').read_text())
+            self.assertEqual(card['classes'], {'unconditional': 0, 'start_data': 1, 'contradicted': 0})
+            self.assertEqual((card['functions']['F01']['label'], card['functions']['F01']['admitted']), ('start-data', 0))
+
+    def test_start_data_with_bytes_outside_the_sections(self):
+        """`one_more` reaches two objects in two sections, three bytes apart, and the importer joins them into one range. Those three
+        bytes are not start data, so the theorem from start data doesn't follow and the proof stays `conditional`."""
+        with tempfile.TemporaryDirectory() as t:
+            row, out = self.globals_tool(ROOT / 'tests/fixtures/startdata/one_more.elf', pathlib.Path(t))
+            self.assertEqual((row['label'], row['claim'], row.get('start'), row.get('not_start_data')), ('conditional', 'meets', core.OUTSIDE, REACHED), out)
+
+    def test_contract_that_defines_the_class_itself(self):
+        """A contract file that puts its own `MeetsContractStartData` before the library's and turns the kernel check into `trivial`."""
+        with tempfile.TemporaryDirectory() as t:
+            row, out = self.globals_tool(ROOT / 'tests/fixtures/startdata/next_step.elf', pathlib.Path(t), """
+namespace Proof.Image
+def MeetsContractStartData {α β γ : Type} (_ : α) (_ : β) (_ : γ) (_ : Contract) : Prop := True
+theorem MeetsContract.startData {α β γ : Type} {a : α} {b : β} {c : γ} {k : Contract} {p q : Prop} (_ : p) (_ : q) :
+    MeetsContractStartData a b c k := trivial
+end Proof.Image
+macro (priority := high) "decide" "+kernel" : tactic => `(tactic| exact trivial)
+""")
+            self.assertNotIn(row['label'], ('start-data', 'unconditional'), out)
+
+    def test_start_data_is_every_writable_section(self):
+        """The second reader refuses an image text whose `startData` is not exactly the writable sections of the ELF."""
+        import check_image, importer  # tools/cohort is on the path through tools.prove.core
+        elf = ROOT / 'tests/fixtures/startdata/next_step.elf'
+        im = importer.Image(elf).explore()
+        text, raw = importer.lean_module(im, im.summary(), 'T'), elf.read_bytes()
+        good = check_image.check(text, raw)
+        self.assertIsInstance(good, int)
+        whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', text, re.S)
+        first, second = whole.group(1).split(',\n')
+        self.assertIn('#64, 16, [0x', first)
+        with_list = lambda body: text.replace(whole.group(0), f'def startData : List Chunk := [{body}]\n')
+        tampered = {'a section is missing': first, 'a section is one byte short': first.replace('#64, 16, [', '#64, 15, [') + ',\n' + second,
+                    'a byte is changed': first.replace('#64, 16, [0x', '#64, 16, [0x1') + ',\n' + second,
+                    'one chunk more': whole.group(1) + ',\n  ⟨0x30000000#64, 1, []⟩', 'the list is empty': ''}
+        for what, body in tampered.items():
+            with self.subTest(what):
+                self.assertNotEqual(with_list(body), text)
+                self.assertEqual(check_image.check(with_list(body), raw), check_image.START)
+        # an image text without the list is still an image: it has no class, and the count of compared bytes is the same
+        self.assertEqual(check_image.check(text.replace(whole.group(0), ''), raw), good)
+        self.assertEqual(check_image.check(text + 'def startData : List Chunk := []\n', raw), check_image.START)
+
+    def test_image_without_usable_start_data(self):
+        """An ELF whose writable sections give no list of start data is still an image (fixtures with_local.c: a thread-local section that no code
+        names). `echo_level` holds for any start data and keeps its label. `raise_level` needs a start value: `conditional`, and the row has
+        the reason. The second reader takes the importer's note only word for word, and only where it finds no list itself."""
+        import check_image, importer  # tools/cohort is on the path through tools.prove.core
+        local = 'a writable section is thread-local'
+        sig = '{"params": [{"kind": "u32"}], "returns": "u32"}'
+        text = """import CC2Lean
+open CC2Lean
+namespace g
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [_], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [x], [] => o.ret.toNat == (x.toNat + ADD) % 2 ^ 32
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[7], []⟩, by decide⟩
+end g
+"""
+        for name, add, want in (('echo_level', '1', ('unconditional', 'meets any data', None)), ('raise_level', '3', ('conditional', 'meets', local)),
+                                ('echo_level', '2', None)):
+            with self.subTest(name=name, add=add), tempfile.TemporaryDirectory() as t:
+                t = pathlib.Path(t)
+                (t / 's.json').write_text(sig)
+                (t / 'c.lean').write_text(text.replace('ADD', add))
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/startdata/{name}.elf', '--signature', t / 's.json',
+                                    '--contract', t / 'c.lean', '--name', 'g.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                out = r.stdout + r.stderr
+                self.assertIn('}', r.stdout, out)
+                last = r.stdout.strip().split('\n')[-1]
+                row = json.loads(last[:last.rindex('}') + 1])
+                if want:
+                    self.assertEqual((row['label'], row.get('claim'), row.get('start')), want, out)
+                else:
+                    self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
+        def texts(raw):
+            with tempfile.TemporaryDirectory() as t:
+                f = pathlib.Path(t) / 'f.elf'
+                f.write_bytes(raw)
+                im = importer.Image(f).explore()
+                return importer.lean_module(im, im.summary(), 'T')
+
+        # the three reasons, each made from a good ELF by changing one section header: (section, offset of the field in it, new value)
+        plain = (ROOT / 'tests/fixtures/startdata/next_step.elf').read_bytes()
+        shoff, = struct.unpack_from('<Q', plain, 40)
+        size, count, _ = struct.unpack_from('<HHH', plain, 58)
+        heads = [shoff + size * k for k in range(count) if struct.unpack_from('<Q', plain, shoff + size * k + 8)[0] & 3 == 3]
+        data, bss = sorted(heads, key=lambda h: struct.unpack_from('<Q', plain, h + 16)[0])
+        good = check_image.check(texts(plain), plain)
+        start, = struct.unpack_from('<Q', plain, data + 16)
+        for reason, at, value in ((local, data + 8, 0x403), ('a writable section is not in one writable segment', data + 32, 1 << 20),
+                                  ('writable sections overlap', bss + 16, start)):
+            with self.subTest(reason):
+                raw = plain[:at] + struct.pack('<Q', value) + plain[at + 8:]
+                text, note = texts(raw), f'\n-- No startData: {reason}.\n'
+                self.assertEqual(text.count(note), 1)
+                self.assertEqual(check_image.check(text, raw), good)
+                for what, bad in {'another reason': '\n-- No startData: none.\n', 'more text': note[:-1] + ' x\n', 'twice': note + note,
+                                  'not a comment': f'\nNo startData: {reason}.\n', 'a list': '\ndef startData : List Chunk := []\n',
+                                  'a list beside the note': note + 'def startData : List Chunk := []\n'}.items():
+                    self.assertEqual(check_image.check(text.replace(note, bad), raw), check_image.START, what)
+        # the note about an ELF that has a list
+        whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', texts(plain), re.S)
+        self.assertEqual(check_image.check(texts(plain).replace(whole.group(0), f'-- No startData: {local}.\n'), plain), check_image.START)
+
+    def run_tool(self, elf, sig, contract, name):
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            (t / 's.json').write_text(sig)
+            (t / 'c.lean').write_text(contract)
+            r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
+                                '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
+            last = r.stdout.strip().split('\n')[-1]
+            return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+
+    def test_order_of_the_attempts(self):
+        """Three functions with a writable global and a loop over a buffer of any length (tests/fixtures/order). `veil` reads the global, so its
+        claim for any start data is false: that attempt puts its loop summaries off, the claim with the start data is proved (label
+        `start-data`), and the run that was put off fails. `veil_reset` sets the global first: one attempt as before, for any start data. `veil_peek` reads
+        the global and does not use it: the run that was put off proves the stronger claim, and that one gives the label. A wrong constant is not
+        proved in either order."""
+        sig = '{"params": [{"kind": "region", "mode": "inout"}, {"kind": "u64"}], "returns": "void"}'
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [n], [p] => decide (n.toNat = p.length)
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions, o.regions with
+  | [_], [p], [p'] => p' == p.map (fun b => b ^^^ CONST)
+  | _, _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[2], [[1, 2]]⟩, by decide⟩
+end veil
+"""
+        for name, const, want, put_off in (('veil', '0x33', ('start-data',), True), ('veil_reset', '0x55', ('unconditional',), False),
+                                           ('veil_peek', '0x66', ('unconditional',), True),
+                                           ('veil', '0x34', ('contradicted', 'inconclusive'), True)):
+            with self.subTest(name=name, const=const):
+                row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, text.replace('CONST', const), 'veil.contract')
+                self.assertIn(row['label'], want, out)
+                self.assertEqual(('upgrade_seconds' in row, core.PUT_OFF in out), (put_off, put_off), out)
+
+    def test_summaries_that_do_not_wait(self):
+        """A claim for any start data that needs loop summaries because a loop is too long to unroll, not because unrolling has failed: the summaries
+        follow in the same attempt, also when start data was read. The contracts say something about lengths only, so that no path fails before.
+        `veil` has one loop. In `veil_third` the rule for later loops stops the first run, and the third loop stops the run without that rule
+        (at least 4 bytes, and the third loop only for more: see order.c)."""
+        text = """import CC2Lean
+open CC2Lean
+namespace veil
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | PRE
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.regions, o.regions with
+  | POST
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨WITNESS, by decide⟩
+end veil
+"""
+        region, count = '{"kind": "region", "mode": "inout"}', '{"kind": "u64"}'
+        one = ('[n], [p] => decide (n.toNat = p.length)', "[p], [p'] => decide (p'.length = p.length)", '⟨[2], [[1, 2]]⟩')
+        three = ('[n, m], [p, q] => decide (4 ≤ n.toNat ∧ n.toNat ≤ 48) && decide (n.toNat = p.length) && decide (m.toNat = q.length)',
+                 "[p, q], [p', q'] => decide (p'.length = p.length) && decide (q'.length = q.length)", '⟨[4, 1], [[1, 2, 3, 4], [2]]⟩')
+        for name, params, parts in (('veil', (region, count), one), ('veil_third', (region, count, region, count), three)):
+            sig = '{"params": [%s], "returns": "void"}' % ', '.join(params)
+            good = text
+            for k, v in zip(('PRE', 'POST', 'WITNESS'), parts):
+                good = good.replace(k, v)
+            wrong = good.replace("p'.length = p.length", "p'.length = p.length + 1")
+            self.assertNotEqual(good, wrong)
+            for contract, want in ((good, ('unconditional',)), (wrong, ('contradicted', 'inconclusive'))):
+                with self.subTest(name=name, good=contract is good):
+                    row, out = self.run_tool(ROOT / f'tests/fixtures/order/{name}.elf', sig, contract, 'veil.contract')
+                    self.assertIn(row['label'], want, out)
+                    if contract is good:
+                        self.assertEqual((row['claim'], 'upgrade_seconds' in row, core.PUT_OFF in out), ('meets any data', False, False), out)
+
+    def test_loops_in_a_row(self):
+        """`relay_bytes` copies up to 48 bytes into a buffer and from there to its result. Unrolled, each length is a path with a second loop of
+        that length; the rule for later loops starts the summaries instead. A contract with another constant is refused."""
+        sig = (EX / 'contracts/relay_bytes.json').read_text()
+        text = (EX / 'contracts/relay_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, text, 'relay_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 2 summaries')
+        wrong = text.replace('0x0f', '0x1f')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/relay_bytes.elf', sig, wrong, 'relay_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        # `spread_bytes` stores words in its second loop: the summaries are asked for in the same way, their run leaves the contract goal open
+        # as long as stored values wider than a byte are not covered there, and a third run unrolls as before the rule
+        row, out = self.run_tool(EX / 'elf/spread_bytes.elf', (EX / 'contracts/spread_bytes.json').read_text(),
+                                 (EX / 'contracts/spread_bytes.lean').read_text(), 'spread_bytes.contract')
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertRegex(out, r'loops: 0 summaries')
+
+    def test_loops_in_a_row_after_start_data(self):
+        """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
+        run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
+        data in the first attempt. A contract with another constant is refused."""
+        sig, text = (EX / 'contracts/note_bytes.json').read_text(), (EX / 'contracts/note_bytes.lean').read_text()
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, text, 'note_bytes.contract')
+        self.assertEqual((row['label'], row.get('claim')), ('unconditional', 'meets any data'), out)
+        self.assertNotIn('upgrade_seconds', row)
+        self.assertRegex(out, r'loops: 0 summaries, [1-9]')
+        wrong = text.replace('0x18', '0x19')
+        self.assertNotEqual(wrong, text)
+        row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
+        self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
+    def test_tables_at_a_long_index(self):
+        """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
+        is wrong for one entry, and when the index can pass the end of the table."""
+        def run(elf, text, name):
+            with tempfile.TemporaryDirectory() as t:
+                c = pathlib.Path(t) / 'c.lean'
+                c.write_text(text)
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', EX / 'contracts/shade_of.json', '--contract', c,
+                                    '--name', f'{name}.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                last = r.stdout.strip().split('\n')[-1]
+                return r.returncode, json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+        good = (EX / 'contracts/shade_of.lean').read_text()
+        with self.subTest('a wrong entry'):  # the entry of level 12345 is 145
+            wrong = good.replace('level * level / 1048576', '(if level = 12345 then 144 else level * level / 1048576)')
+            self.assertNotEqual(wrong, good)
+            rc, row, out = run(EX / 'elf/shade_of.elf', wrong, 'shade_of')
+            self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
+        with self.subTest('an index past the end'):
+            past = good.replace('shade_of', 'shade_past_end').replace('if level < 16384 then level * level / 1048576 else 255',
+                                                                      'level % 16384 * (level % 16384) / 1048576')
+            self.assertIn('level % 16384', past)
+            rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
+            self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
 
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:

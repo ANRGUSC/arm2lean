@@ -297,8 +297,8 @@ def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
 
 /-- Find a plan by trial runs. The state is as before afterwards. If there is no plan because a side condition was not shown: the words
 that the registers of the loop are shifted by, since a bound on a power of two is known once its exponent is, or the condition that an
-address depends on. -/
-def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Option Want) := do
+address depends on. `literal`: also for a loop whose number of iterations is a short literal, which is unrolled otherwise (`LoopLater.lean` asks). -/
+def planLoop (w : WPv) (h last len : Nat) (literal : Bool := false) : X (Option Plan × Option Want) := do
   let lctx ← getLCtx
   let outer (e : Expr) (ok : Array Expr := #[]) : Bool := !e.hasMVar && !e.hasAnyFVar fun f => !lctx.contains f && !ok.contains (.fvar f)
   let goal (w : WPv) : X MVarId := return (← mkFreshExprSyntheticOpaqueMVar w.expr).mvarId!
@@ -384,7 +384,7 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Option Want) := do
       if round == 5 then throwError "registers"
       p := { p with steps := ← steps.get }
     -- a loop whose number of iterations is a literal is unrolled
-    if decided && (← cands.get).all (!·.hasFVar) && !(← cands.get).any longCount then return none
+    if !literal && decided && (← cands.get).all (!·.hasFVar) && !(← cands.get).any longCount then return none
     probing false
     let mut invs := #[]
     for b in ← cands.get do
