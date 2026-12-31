@@ -393,6 +393,24 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
     return some out
   return none
 
+/-- Equal words, where one of them may still have a choice that the facts of the path settle. -/
+partial def chosenEq (a b : Expr) : Y Expr := do
+  if a == b then return ← mkEqRefl a
+  if b.isAppOfArity ``ite 5 && !(a.isAppOfArity ``ite 5 && a.getArg! 1 == b.getArg! 1) then
+    let #[α, p, i, x, y] := b.getAppArgs | throwError "choice"
+    match ← decideP p with
+    | .yes h => return ← mkEqTrans (← chosenEq a x) (← mkEqSymm (mkAppN (mkConst ``ite_cond_eq_true [1]) #[α, p, i, x, y, h]))
+    | .no h => return ← mkEqTrans (← chosenEq a y) (← mkEqSymm (mkAppN (mkConst ``ite_cond_eq_false [1]) #[α, p, i, x, y, h]))
+    | .open_ => throwError "a choice that is open"
+  wordEq a b
+/-- Contents with the same stores. -/
+partial def contentsEq (c c' : Expr) : Y Expr := do
+  if c == c' then return ← mkEqRefl c
+  let (``Mm.wr, #[o, s, v, m]) := c.getAppFnArgs | throwError "the contents change"
+  let (``Mm.wr, #[o', s', v', m']) := c'.getAppFnArgs | throwError "the contents change"
+  unless o == o' && s == s' do throwError "the contents change"
+  mkCongr (← mkCongrArg (mkApp2 (mkConst ``Mm.wr) o s) (← chosenEq v v')) (← contentsEq m m')
+
 /-- The goal is at the head again: the claim for a record that this one links to. -/
 def closeWalk (g : MVarId) (w : WPv) (ih : LocalDecl) (misfit : IO.Ref Misfit) : X Unit := g.withContext do
   let ty := (← instantiateMVars ih.type).appArg!
@@ -432,17 +450,26 @@ def closeWalk (g : MVarId) (w : WPv) (ih : LocalDecl) (misfit : IO.Ref Misfit) :
             | _ => throwError "walk"
           pf := mkApp pf x; e := b.instantiate1 x
         let some w' := wp? e | throwError "walk"
-        unless w'.E == w.E && w'.C == w.C do throwError "the contents change"
+        unless w'.E == w.E do throwError "the exclusive monitor changes"
+        let mut same := #[]
+        for (c, c') in (listElems w.C).zip (listElems w'.C) do
+          same := same.push (← if c == c' then pure (sameRefl c) else do
+            let h ← contentsEq c c'
+            withLocalDeclD `j (mkConst ``Nat) fun j => do
+              mkLambdaFVars #[j] (← mkCongrFun (← mkCongrArg (mkConst ``Mm.get) h) j))
+        let mut hits := 0
         for (a, b, i) in rs.zip (w'.r.getAppArgs.zipIdx) do
+          let own := (b.find? (· == k)).isSome
+          if own && a == b then hits := hits + 1
           if a == b then continue
-          let ok ← try discard <| wordEq a b; pure true catch _ => pure false
-          unless ok do
-            -- the registers that depend on the record number decide whether it is this record
-            if (b.find? (· == k)).isSome then throwError "another record: {a}, not {b}"
-            bad := (bad.1.push i, bad.2)
+          let ok ← try discard <| chosenEq a b; pure true catch _ => pure false
+          if ok && own then hits := hits + 1
+          unless ok do bad := (bad.1.push i, bad.2)
+        -- a register that depends on the record number decides whether it is this record; others may hold what an earlier loop has left
+        if hits == 0 then throwError "another record"
         unless bad.1.isEmpty && bad.2.isEmpty do
           misfit.set bad; throwError "misfit"
-        convE w w'.r w'.C (← regsEq w.r w'.r) (← sameList (listElems w.C).toList (listElems w.C).toList ((listElems w.C).toList.map sameRefl)) pf
+        convE w w'.r w'.C (mkAppN (mkConst ``regs_congr) (rs ++ w'.r.getAppArgs ++ (← (rs.zip w'.r.getAppArgs).mapM fun (a, b) => chosenEq a b))) (← sameList (listElems w.C).toList (listElems w'.C).toList same.toList) pf
         >>= fun e => return Except.ok e) fun ex => return .error ex.toMessageData
       match r? with
       | .ok pf => g.assign pf; return

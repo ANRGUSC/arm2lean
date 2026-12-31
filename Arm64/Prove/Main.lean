@@ -233,7 +233,17 @@ elab "a64_pre" : tactic => do
       if !(← getGoals).isEmpty then evalTactic (← `(tactic| a64_facts))
   -- one fact for each use of a recursive definition
   unless (← foldedDefs.get).isEmpty || (← getGoals).isEmpty do
-    setGoals (← factsOfRec (← getMainGoal))
+    let gs ← factsOfRec (← getMainGoal)
+    -- what still holds a definition that is not recursive (a function given to `map`, say) is of no use to arithmetic, and costs time at every step
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    setGoals (← gs.mapM fun g => g.withContext do
+      let mut g := g
+      for d in ← getLCtx do
+        if d.isImplementationDetail || !(← isProp d.type) then continue
+        if ((← instantiateMVars d.type).find? fun e => e.isConst && flat.contains e.constName!).isSome then
+          a64Log fun _ => return "a fact of the precondition is left out"
+          g ← try g.clear d.fvarId catch _ => pure g
+      return g)
 
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
   fun e => h ⟨e ▸ hA, e⟩
@@ -731,6 +741,10 @@ partial def walkAt (finish : MVarId → X Unit) (g : MVarId) (w : WPv) (a : Nat)
     modify fun s => { s with misfit := some m }
     try
       for g in new do
+        if let some h := (← g.withContext (refuteFacts.run #[])).1 then
+          g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+          continue
+        let some g ← evalFacts g | continue
         modify fun s => { s with walkHead := true }
         isolated g (runAll finish)
       modify fun s => { s with misfit := st.misfit, walkHead := false }
@@ -1035,26 +1049,71 @@ def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
     g ← try g.clear d.fvarId catch _ => pure g
   return (g, out)
 
-/-- At the return address: what is known about recursive definitions, as facts with names of their own for `simp`. -/
-def recAnswers (g : MVarId) : X (Option (MVarId × Array Name)) := do
-  -- a use at a literal: evaluated
+/-- A use of a recursive definition at a record number that is a literal, or is one by a fact: with the literal. -/
+def atLiteral? (r : RecFact) : MetaM (Option Expr) := do
+  for a in r.args do
+    unless a.isAppOfArity ``BitVec.toNat 2 do continue
+    let k := a.appArg!
+    if (wordLit? k).isSome then return some (mkFVar r.h)
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let some (_, x, v) := (← instantiateMVars d.type).eq? | continue
+      unless (wordLit? v).isSome && x.getAppFn == k.getAppFn do continue
+      -- numerals may be written in two ways
+      unless x == k || (← withReducibleAndInstances (isDefEq x k)) do continue
+      let ty ← instantiateMVars (← r.h.getType)
+      let f ← withLocalDeclD `x (← inferType k) fun y => mkLambdaFVars #[y] (ty.replace fun t => if t == k then some y else none)
+      return some (← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f d.toExpr) (mkFVar r.h)) (f.beta #[v]))
+  return none
+
+/-- At the return address: what is known about recursive definitions, as facts with names of their own for `simp`. Where the list
+of a record that doesn't exist still counts, its definition is unfolded, which can take cases on the fuel. -/
+partial def recAnswers (g : MVarId) (fuel : Nat := 24) : X (List (MVarId × Array Name)) := do
+  let (known, _) ← g.withContext (answered.run #[])
+  let next? ← g.withContext do
+    for r in ← recFacts do
+      if fuel == 0 then break
+      unless r.list.isFVar do continue
+      let lit := r.args.any fun a => (natLit? a).isSome
+      unless lit || known.any (fun (a, _, _) => a.containsFVar r.list.fvarId!) do continue
+      let some h ← atLiteral? r | continue
+      -- the fuel, if it is a variable
+      let mut v? : Option FVarId := none
+      if !lit then
+        for a in r.args do if a.isFVar then if (← inferType a).isConstOf ``Nat then v? := some a.fvarId!
+      return some (r, h, v?)
+    return none
+  if let some (r, h, v?) := next? then
+    let (_, g) ← (← g.assert `hrec (← g.withContext do instantiateMVars (← inferType h)) h).intro1P
+    let g ← try g.clear r.h catch _ => pure g
+    let gs ← match v? with
+      | none => pure [g]
+      | some v => do
+        let ss ← g.cases v
+        pure (ss.toList.map (·.mvarId))
+    let mut out := []
+    for g in gs do
+      let r? ← g.withContext do
+        let some d := (← getLCtx).findFromUserName? `hrec | return none
+        return (← recFacts).find? (·.h == d.fvarId)
+      let some r := r? | out := out ++ [(g, #[])]; continue
+      for g in ← openRec g r do
+        if let some h := (← g.withContext (refuteFacts.run #[])).1 then
+          g.withContext do g.assign (← mkFalseElim (← g.getType) h)
+          continue
+        out := out ++ (← recAnswers g (fuel - 1))
+    return out
   let mut g := g
-  for _ in [0:16] do
-    let r? ← g.withContext do return (← recFacts).find? fun r => r.args.any fun a => a.isAppOfArity ``BitVec.toNat 2 && (wordLit? a.appArg!).isSome
-    let some r := r? | break
-    let [g'] ← openRec g r | return none
-    g := g'
   let mut names := #[]
   for (r, k) in (← g.withContext recFacts).zipIdx do
     let n := Name.mkSimple s!"hrec{k}"
     g := (← (← g.assert n (← g.withContext (r.h.getType)) (mkFVar r.h)).intro n).2
     names := names.push n
-  let (known, _) ← g.withContext (answered.run #[])
   for ((a, b, h), k) in known.zipIdx do
     let n := Name.mkSimple s!"hanswer{k}"
     g := (← (← g.assert n (← g.withContext (mkEq b a)) (← g.withContext (mkEqSymm h))).intro n).2
     names := names.push n
-  return some (g, names)
+  return [(g, names)]
 
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
@@ -1126,17 +1185,16 @@ elab "a64_post" : tactic => do
     left := left ++ (← getUnsolvedGoals)
   setGoals left
   let mut rest := []
-  for g in ← getGoals do
-    a64Log fun _ => return s!"post goal {← ppGoal g}"
-    setGoals [g]
-    -- the contract has recursive definitions that stay as they are
-    let folded := !(← foldedDefs.get).isEmpty
-    let some (g, ids) ← (do
-      unless folded do return some (g, ids)
+  -- recursive definitions that stay as they are: what is known about them comes as facts
+  let folded := !(← foldedDefs.get).isEmpty
+  let todo ← if !folded then pure ((← getGoals).map (·, ids)) else do
+    let flat ← defs.filterM fun n => return !(← isRecursive n)
+    (← getGoals).flatMapM fun g => do
       let cx ← g.withContext do unsafe mkCx (← inferType (← findOk w.E)).getAppArgs[1]!
-      let some (g', names) ← ((recAnswers g).run cx).run' {} | return none
-      let flat ← defs.filterM fun n => return !(← isRecursive n)
-      return some (g', (#[cE.constName!] ++ flat ++ names).map fun n => mkIdent n) : MetaM (Option (MVarId × Array Ident))) | continue
+      let gs ← ((recAnswers g).run cx).run' {}
+      return gs.map fun (g, names) => (g, (#[cE.constName!] ++ flat ++ names).map fun n => mkIdent n)
+  for (g, ids) in todo do
+    a64Log fun _ => return s!"post goal {← ppGoal g}"
     setGoals [g]
     -- about few input bits: evaluated as it stands, what the contract computes is not unfolded into one term
     let vs := (collectFVars {} (← instantiateMVars (← g.getType))).fvarIds
