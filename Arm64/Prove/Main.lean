@@ -2123,6 +2123,7 @@ def a64Go (mode : RunMode) : TacticM Unit := do
 elab "a64_go" : tactic => a64Go .all
 elab "a64_go_early" : tactic => a64Go .early
 elab "a64_go_summaries" : tactic => a64Go .summaries
+elab "a64_go_rounds" : tactic => roundsRun
 
 elab "a64_run" : tactic => a64Run .all
 elab "a64_run_early" : tactic => a64Run .early
@@ -2137,5 +2138,7 @@ message then ends with `startNote`. -/
 macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_go_early))
 /-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/
 macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_go_summaries))
+/-- `prove_contract` by rounds from the start, for tests: it shows whether the run by rounds proves a function, whatever the other ways do. -/
+macro "prove_contract_rounds" : tactic => `(tactic| (a64_shape; a64_init; a64_go_rounds))
 
 end Arm64.Prove
