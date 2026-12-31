@@ -57,7 +57,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 20 example functions
+python3 examples/functions/run.py                    # all 23 example functions
 ```
 
 ## How it works
@@ -96,6 +96,27 @@ python3 examples/functions/run.py                    # all 20 example functions
    A trial run is only a guess: the claims are proved with the lemmas of `Loop.lean`, and the kernel checks them. The rule is the
    last resort: loops are unrolled first. The proof starts again with summaries if that fails and the image has a loop of this shape, or as soon as a path comes back to a
    loop whose exit was open, that has a summary, and nothing bounds the iterations by 64, multiplied over such loops of the path; both tries are inside the same time limit. The last message of the proof counts the summaries that it used.
+
+11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
+   without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is
+   not built entry by entry. The inputs are cut into blocks of `2 ^ o` consecutive values. Inside a block the index runs through consecutive
+   entries, so the block of the truth table is a stretch of the table's bit planes, and the kernel compares stretches (`TV.blk`): one pass over
+   the entries to check the planes, one pass over the blocks. What it needs: one input word; the index is `q + S * (base + low bits)`, where `base`
+   depends on the high bits only, through a first table or directly (both are guessed from the terms and proved by linear arithmetic over the
+   equations of the terms, after every remainder that changes nothing is said to change nothing: `modFree`); what is done with the entry afterwards (more reads, sums, bit fields) is a function of the index alone.
+   The bytes of each table are one number (`Packed`), a read is a shift and a mask (`rdT`), because a read through the image's list of blocks
+   costs the kernel thousands of steps. The kernel keeps every number of one check until the check ends, so entries (512 at a time), blocks (128)
+   and the comparisons of a goal over more than 20 input bits are theorems of their own. Facts of the context about values read from the image are
+   left out of such a goal: they follow from the image.
+   Around it: a value read from a table is at most the table's largest entry (`packed_le`, in stretches of 1024 entries), which bounds the index
+   into the next table; a table inside one piece of the image needs no enumeration to be in the image (`codeHas_tab`); the index of a long table is
+   bounded from the bounds of its parts, one lemma per operation (`numberUpper`), before any search; a fact about a shifted word
+   (`x >>> 16 ≤ 16`, `x >>> 14 = 0`) bounds the word; signed comparisons with a literal are read by the truth tables.
+   A contract is also evaluated as it stands by bounds (`bProp`, `bBool`, `bNat`): comparisons of a number with literals are decided when its
+   proved bounds lie on one side of the literal, an `if` is followed when its condition is decided or when both cases give the same value, a list is
+   gone through one element at a time. This closes the goal for inputs beyond every range that a contract lists, without any table of inputs.
+   Examples: `shade_of` (a table of 16384 entries), `tier_of` (two stages, the first entry times the piece length), `grade_of` (a signed argument and thresholds).
+   `A64SYNC=1` with `A64LOG` logs the kernel's time for each of these theorems.
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -136,7 +157,13 @@ inputs written by hand; like the contracts it is not in this repository.
 - Loops without a summary need a bound that follows from the contract and are unrolled, one path per count. Several consecutive ones with
   independent counts up to 64 or more exceed the 5 minutes.
 - A result that depends on more than 24 input bits through a table or a mix of sums and bit operations stays open.
-- Tables at an index that isn't bounded, for example by a first table, are not supported.
+- Tables at an index of more than 12 bits need the block rule: one input word of at most 22 bits after the facts, an index that is linear in the low
+  bits and in the entry of at most one first table, strides that divide, tables inside one piece of the image. A table at an index that mixes two
+  inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
+- A contract that lists thousands of runs or ranges costs one truth table per comparison (262 KB each at 21 input bits); several thousand
+  don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
+  other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
   size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.

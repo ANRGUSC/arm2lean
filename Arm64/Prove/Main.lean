@@ -514,7 +514,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   if h.hasMVar || h.hasSorry then throwError "open goals"
   -- equal parts are one object from here on: comparing them again and again took most of the time for long memories
   let (ty, h) := ShareCommon.shareCommon' (ty, h)
-  let h ← g.withContext <| mkAuxTheorem ty h (zetaDelta := true)
+  let h ← g.withContext <| auxThm "path" ty h
   let env ← getEnv
   let tasks := (← getThe Core.State).snapshotTasks
   saved.restore
@@ -816,6 +816,8 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
   -- most often the facts don't matter
   let h0? ← if hyps.size > 6 then truthProve ty #[] narrow else pure none
   let h? ← if h0?.isSome then pure h0? else truthProve ty hyps narrow
+  -- a table of the image at an index of many bits: block by block, for a few bits more
+  let h? ← if h?.isSome then pure h? else truthProve ty hyps narrow (maxBits := 22) (blk := true)
   let h? ← if h?.isSome then pure h? else do
     -- a few bits too many
     let xs ← smallVars ty
@@ -826,7 +828,7 @@ def byTruth (g : MVarId) : MetaM Bool := g.withContext do
     let _ := w
     truthSplit ty x (n - (if n > 22 then 19 else 18))
   let some h := h? | return false
-  let h ← mkAuxTheorem ty h (zetaDelta := true)
+  let h ← auxThm "goal by truth table" ty h
   g.assign h
   return true
 
@@ -996,9 +998,18 @@ elab "a64_post" : tactic => do
     setGoals [g]
     -- about few input bits: evaluated as it stands, what the contract computes is not unfolded into one term
     let vs := (collectFVars {} (← instantiateMVars (← g.getType))).fvarIds
-    let ws ← g.withContext <| vs.mapM fun v => do return (tyWidth? (← whnfR (← v.getType))).getD 1000
+    -- the bits of a word that the facts leave open count, not its type
+    let small ← g.withContext smallBounds
+    let ws ← g.withContext <| vs.mapM fun v => do return min ((tyWidth? (← whnfR (← v.getType))).getD 1000) (small.getD (mkFVar v) 1000)
     let n := ws.foldl (· + ·) 0
     if n > 0 && n ≤ 24 then if ← byTruth g then continue
+    -- an input beyond every literal that the contract compares it with: the contract is evaluated as it stands, with bounds
+    if ← (g.withContext do
+        let hyps := (← getLCtx).foldl (init := #[]) fun (a : Array Expr) d => if d.isImplementationDetail then a else a.push d.toExpr
+        let hyps ← hyps.filterM fun h => do isProp (← inferType h)
+        match ← boundsDecide (← instantiateMVars (← g.getType)) hyps with
+        | some (true, h) => g.assign h; return true
+        | _ => return false : MetaM Bool) then continue
     let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
     let simpAt (h : Option Term) : TacticM Unit := do
       let some h := h | return
@@ -1307,6 +1318,12 @@ partial def solveValue (g : MVarId) (depth : Nat := 0) : X Unit := do
         | .no h => if let some g ← viaFact g h then again g
                    return
         | .open_ =>
+          -- comparisons with literals that the bounds of the compared number decide
+          let hyps := (← getLCtx).foldl (init := #[]) fun (a : Array Expr) d => if d.isImplementationDetail then a else a.push d.toExpr
+          let hyps ← hyps.filterM fun h => do isProp (← inferType h)
+          if let some (_, h) ← boundsDecide c hyps then
+            if let some g ← viaFact g h then again g
+            return
           if (ty.eq?.map (·.1.isAppOf ``List)).getD false && depth < 9 then
             let (s1, s2) ← g.byCases c `h
             for s in #[s1, s2] do
