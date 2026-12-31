@@ -203,5 +203,4 @@ instance (priority := high) decAll {w : Nat} {P : BitVec w → Prop} [DecidableP
       | succ n ih => simp only [allB, ih, Bool.and_true]; exact decide_eq_true (h' _)
     exact this _)
 
-
 end Arm64.Prove
