@@ -504,38 +504,44 @@ def lengthWords : MetaM (Array Expr) := do
   return out
 
 /-- Add the constants `ns` of `src`, and all that they need, to the environment of the chain. The kernel checks each of them there, in a task that
-follows the one before. A constant that `src` doesn't have comes from a path that ended earlier, so the chain has it already.
+follows the one before and that goes before new paths. A constant that `src` doesn't have comes from a path that ended earlier, so the chain has it already.
 After an error of the run the tasks that are left end at once. -/
 def Chain.add (c : Chain) (src : Environment) (ns : Array Name) : X Unit := do
   let opts ← getOptions
   let failed := (← read).failed
   let act (env : Environment) : EIO Exception Environment := do
-    let mut env := env
+    let kenv := env.checked.get
     -- a constant comes after those that it uses
-    let mut todo := ns.toList.map fun n => (n, false)
+    let mut new : Array ConstantInfo := #[]
+    let mut todo := ns.toList.map fun n => (n, none)
     let mut seen : NameSet := {}
     while !todo.isEmpty do
       let (n, ready) :: rest := todo | break
       todo := rest
-      if (env.checked.get.find? n).isSome then continue
-      let some info := src.find? n | throw (.error .missing m!"unknown constant {n}")
-      unless ready do
-        if seen.contains n then continue
-        seen := seen.insert n
-        todo := info.getUsedConstantsAsSet.foldl (fun l u => (u, false) :: l) ((n, true) :: todo)
+      if let some info := ready then
+        new := new.push info
         continue
+      if seen.contains n then continue
+      seen := seen.insert n
+      if (kenv.find? n).isSome then continue
+      let some info := src.find? n | throw (.error .missing m!"unknown constant {n}")
+      todo := info.getUsedConstantsAsSet.foldl (fun l u => (u, none) :: l) ((n, some info) :: todo)
+    -- parts that these constants have in common are one object from here on: less to check and half as much to write
+    let vals := ShareCommon.shareCommon' (new.map fun i => (i.type, i.value? (allowOpaque := true)))
+    let mut env := env
+    for info in new, (ty, val?) in vals do
       if let some ex ← failed.get then throw ex
-      let decl ← match info with
-        | .thmInfo v => pure (.thmDecl v)
-        | .defnInfo v => pure (.defnDecl v)
-        | _ => throw (.error .missing m!"constant {n}")
+      let decl ← match info, val? with
+        | .thmInfo v, some val => pure (.thmDecl { v with type := ty, value := val })
+        | .defnInfo v, some val => pure (.defnDecl { v with type := ty, value := val })
+        | _, _ => throw (.error .missing m!"constant {info.name}")
       match env.addDeclCore (Core.getMaxHeartbeats opts).toUSize (maxRecDepth.get opts).toUSize decl none with
       | .ok e => env := e
       | .error e => throw (.error .missing (e.toMessageData opts))
     return env
   c.atomically do
     let t ← get
-    set (← (EIO.mapTask (t := t) fun
+    set (← (EIO.mapTask (t := t) (prio := .max) fun
       | .ok env => act env
       | .error e => throw e : BaseIO _))
 
