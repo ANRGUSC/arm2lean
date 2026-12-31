@@ -28,7 +28,7 @@ C = {
  'e_mark': ('e_mark', 'r u8', 'u32', '[s], [a] => a == [255] && 170 ≤ s.toNat && s.toNat < 255', '[s], _, _ => o.ret.toNat == 5 * (255 - s.toNat)', '[250], [[255]]', 'proved'),
  'k_open_few': ('k_open', 'r u8', 'u32', '[s], [[a]] => 3 ≤ a.toNat && a.toNat ≤ 4 && 5 ≤ s.toNat && s.toNat ≤ 9', '[s], [[a]], [a\'] => a\' == [s.setWidth 8] && o.ret.toNat == 2 * (s.toNat - a.toNat)', '[7], [[4]]', 'proved'),
 }
-for op, f in {'cube': 'K * K * K', 'hash': '(K * 2654435761 % 4294967296) / 134217728', 'part': '5040 / K', 'turn': '(K * K + 7) % 11'}.items():
+for op, f in {'cube': 'K * K * K', 'hash': '(K * 2654435761 % 4294967296) / 134217728', 'part': '5040 / K', 'turn': '(K * K + 7) % 11', 'quot': 'K', 'comb': 's.toNat', 'pick': 'K'}.items():
     f = f.replace('K', '(255 - s.toNat)')
     C[f'{op}_few'] = (f'{op}_few', 'r r u32 u8', 'u32', '[n, s], [a, row] => a == [255] && 243 ≤ s.toNat && s.toNat < 255 && '+ROW, f'[n, s], _, [a\', row\'] => a\' == [s.setWidth 8] && row\' == List.replicate n.toNat 7 && o.ret.toNat == {f}', '[2, 250], [[255],[1,1]]', 'proved')
     for v in ('long', 'start'):
