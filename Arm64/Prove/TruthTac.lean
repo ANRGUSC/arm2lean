@@ -932,6 +932,90 @@ def blockVals (st : TSt) (N : Nat) (a hN hat : Expr) (hyps : Array Expr) (roots 
         a64Log fun _ => return s!"tt: block rule not used: {← ex.toMessageData.toString}"
   return out
 
+/-- An upper bound of the number `t` with the proof of `t ≤ U`, from the bounds of its parts: the facts of the context that bound
+a part (`part ≤ n`, `part < n`), the width of an input, and one lemma for each operation. No search: the kernel checks each step at once. -/
+def numberUpper (t : Expr) : MetaM (Option (Nat × Expr)) := do
+  let saved ← saveState
+  try
+    let (root, st) ← (rNat t).run { limit := 4096 }
+    -- bounds that the context states
+    let mut known : Std.HashMap Expr (Nat × Expr) := {}
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let ty ← instantiateMVars d.type
+      match ty.getAppFnArgs with
+      | (``LE.le, #[α, _, a, b]) =>
+        if α.isConstOf ``Nat then if let some n := b.nat? <|> b.rawNatLit? then
+          if ((known[a]?).map (·.1)).getD (n + 1) > n then known := known.insert a (n, mkExpectedPropHint d.toExpr (← mkAppM ``LE.le #[a, mkNatLit n]))
+      | (``LT.lt, #[α, _, a, b]) =>
+        if α.isConstOf ``Nat then if let some n := b.nat? <|> b.rawNatLit? then
+          if n > 0 && ((known[a]?).map (·.1)).getD n > n - 1 then
+            known := known.insert a (n - 1, mkExpectedPropHint (← mkAppM ``ub_of_lt #[d.toExpr]) (← mkAppM ``LE.le #[a, mkNatLit (n - 1)]))
+      | _ => pure ()
+    let rflB := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
+    let mut ub : Array (Option (Nat × Expr)) := #[]
+    for i in [0:st.nodes.size] do
+      let n := st.nodes[i]!
+      let arg (j : Nat) : Option (Nat × Expr) := (ub[n.args[j]!]?).getD none
+      let le (u : Nat) (h : Expr) : MetaM (Option (Nat × Expr)) := do
+        return some (u, mkExpectedPropHint h (← mkAppM ``LE.le #[n.e, mkNatLit u]))
+      let own : Option (Nat × Expr) := known[n.e]?
+      let r : Option (Nat × Expr) ← (if n.prop then pure none else
+        match n.k with
+        | .lit k => le k (← mkAppM ``Nat.le_of_eq #[mkExpectedPropHint (← mkEqRefl n.e) (← mkEq n.e (mkNatLit k))])
+        | .atom j =>
+          let at_ := st.atoms[j]!
+          le (2 ^ at_.w - 1) (← mkAppM ``ub_of_lt #[at_.h])
+        | .cast h => match arg 0 with
+          | some (u, hc) => le u (← mkAppM ``ub_eq #[h, hc])
+          | none => pure none
+        | .same => match arg 0 with
+          | some (u, hc) => le u hc
+          | none => pure none
+        | .add => match arg 0, arg 1 with
+          | some (u, ha), some (v, hb) => le (u + v) (← mkAppM ``ub_add #[ha, hb])
+          | _, _ => pure none
+        | .mul => match arg 0, arg 1 with
+          | some (u, ha), some (v, hb) => le (u * v) (← mkAppM ``ub_mul #[ha, hb])
+          | _, _ => pure none
+        | .mod k => match arg 0 with
+          | some (u, ha) =>
+            if u < 2 ^ k then le u (mkAppN (mkConst ``ub_mod_fit) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit u, ha])
+            else le (2 ^ k - 1) (mkAppN (mkConst ``ub_mod) #[n.e.appFn!.appArg!, n.e.appArg!, rflB])
+          | none => le (2 ^ k - 1) (mkAppN (mkConst ``ub_mod) #[n.e.appFn!.appArg!, n.e.appArg!, rflB])
+        | .div k => match arg 0 with
+          | some (u, ha) => le (u / 2 ^ k) (mkAppN (mkConst ``ub_div) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit u, ha])
+          | none => pure none
+        | .and => match arg 0, arg 1 with
+          | some (u, ha), some (v, hb) =>
+            if u ≤ v then le u (mkAppN (mkConst ``ub_and_l) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit u, ha])
+            else le v (mkAppN (mkConst ``ub_and_r) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit v, hb])
+          | some (u, ha), none => le u (mkAppN (mkConst ``ub_and_l) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit u, ha])
+          | none, some (v, hb) => le v (mkAppN (mkConst ``ub_and_r) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit v, hb])
+          | none, none => pure none
+        | .sub => match arg 0 with
+          | some (u, ha) => le u (mkAppN (mkConst ``ub_sub) #[n.e.appFn!.appArg!, n.e.appArg!, mkNatLit u, ha])
+          | none => pure none
+        | .tab f _ _ _ _ =>
+          match romTable? f with
+          | some (_, sz, _) =>
+            let body := (mkApp f st.nodes[n.args[0]!]!.e).headBeta
+            match body.appArg!.getAppArgs with
+            | #[m, szE, addr] => le (2 ^ (8 * (sizeBytes? sz).getD 8) - 1) (← mkAppM ``ub_of_lt #[mkApp3 (mkConst ``read_lt) m szE addr])
+            | _ => pure none
+          | none => pure none
+        | _ => pure none : MetaM (Option (Nat × Expr)))
+      -- a fact of the context about this very number wins when it is tighter
+      let r := match own, r with
+        | some (u, h), some (v, _) => if u < v then some (u, h) else r
+        | some o, none => some o
+        | none, r => r
+      ub := ub.push r
+    return (ub[root]?).getD none
+  catch _ =>
+    saved.restore
+    return none
+
 /-- A fact about the number `t`, by linear arithmetic over what `t` is made of and the facts of the context about words and
 numbers, and nothing else: each step of the proof is an equation that is in the term. -/
 def numberFact (t goal : Expr) : MetaM (Option Expr) := do

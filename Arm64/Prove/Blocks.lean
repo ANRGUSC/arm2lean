@@ -469,6 +469,20 @@ theorem bnot_ff {x : Bool} (h : x = true) : (!x) = false := by subst h; rfl
 theorem dec_tt' {p : Prop} [Decidable p] (h : p) : decide p = true := decide_eq_true h
 theorem dec_ff' {p : Prop} [Decidable p] (h : ¬ p) : decide p = false := decide_eq_false h
 
+/-! Upper bounds of a number from the bounds of its parts: lemmas only, so that the kernel checks each step at once. -/
+theorem ub_eq {a b n : Nat} (h : a = b) (hb : b ≤ n) : a ≤ n := h ▸ hb
+theorem ub_add {a b n m : Nat} (ha : a ≤ n) (hb : b ≤ m) : a + b ≤ n + m := Nat.add_le_add ha hb
+theorem ub_mul {a b n m : Nat} (ha : a ≤ n) (hb : b ≤ m) : a * b ≤ n * m := Nat.mul_le_mul ha hb
+theorem ub_mod_fit {a b n : Nat} (ha : a ≤ n) : a % b ≤ n := Nat.le_trans (Nat.mod_le a b) ha
+theorem ub_mod {a b : Nat} (hb : Nat.blt 0 b = true) : a % b ≤ b - 1 :=
+  Nat.le_sub_one_of_lt (Nat.mod_lt a (by simpa using hb))
+theorem ub_div {a b n : Nat} (ha : a ≤ n) : a / b ≤ n / b := Nat.div_le_div_right ha
+theorem ub_and_l {a b n : Nat} (ha : a ≤ n) : a &&& b ≤ n := Nat.le_trans Nat.and_le_left ha
+theorem ub_and_r {a b n : Nat} (hb : b ≤ n) : a &&& b ≤ n := Nat.le_trans Nat.and_le_right hb
+theorem ub_sub {a b n : Nat} (ha : a ≤ n) : a - b ≤ n := Nat.le_trans (Nat.sub_le a b) ha
+theorem ub_lt {a n m : Nat} (ha : a ≤ n) (h : Nat.blt n m = true) : a < m := Nat.lt_of_le_of_lt ha (by simpa using h)
+theorem ub_of_lt {a n : Nat} (h : a < n) : a ≤ n - 1 := Nat.le_sub_one_of_lt h
+
 /-! Values of conditional terms, for the evaluation of a contract by bounds. -/
 theorem ite_val_pos {α : Type} {c : Prop} [Decidable c] {a b v : α} (hc : c) (ha : a = v) : (if c then a else b) = v := by simp [hc, ha]
 theorem ite_val_neg {α : Type} {c : Prop} [Decidable c] {a b v : α} (hc : ¬ c) (hb : b = v) : (if c then a else b) = v := by simp [hc, hb]

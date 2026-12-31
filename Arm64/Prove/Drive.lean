@@ -1938,7 +1938,10 @@ where
           -- first from the equations of the index alone: a proof whose every step the kernel checks at once. (The general search
           -- found a proof for an index `24 * entry` that the kernel could not check in 6 GB.)
           let ltE ← mkAppM ``LT.lt #[iN, mkNatLit n]
-          let some hi ← (do if let some h ← numberFact iN ltE then pure (some h) else omegaProve ltE : Y (Option Expr)) | continue
+          let some hi ← (do
+            if let some (u, hu) ← numberUpper iN then
+              if u < n then return some (mkExpectedPropHint (mkAppN (mkConst ``ub_lt) #[iN, mkNatLit u, mkNatLit n, hu, boolRfl]) ltE)
+            if let some h ← numberFact iN ltE then pure (some h) else omegaProve ltE : Y (Option Expr)) | continue
           let hs ← if sz.bytes == 1 then pure hs else do
             match ← numberFact iN (← mkEq (← mkAppM ``HMod.hMod #[iN, mkNatLit sz.bytes]) (mkNatLit 0)) with
             | some h => pure h
