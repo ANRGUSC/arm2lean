@@ -25,6 +25,8 @@ structure LoopStat where
   trials : Nat := 0
   /-- how often one path left the same branch open, at most -/
   opens : Nat := 0
+  /-- whether a branch that jumps back was open -/
+  back : Bool := false
   deriving Inhabited
 initialize loopStat : IO.Ref LoopStat ← IO.mkRef {}
 /-- A loop with at most so many iterations is unrolled, one path for each, as long as that works. -/
@@ -37,6 +39,12 @@ def peek (a : Nat) : X (Option Instr) := do
   let r := instr (← read).image (BitVec.ofNat 64 a)
   codeCache.modify (·.insert a r)
   return r
+
+/-- Whether the instruction is a conditional branch to a lower address. -/
+def jumpsBack (a : Nat) : X Bool := do
+  match ← peek a with
+  | some (.bcond _ d) | some (.cbz _ _ _ d) | some (.tbz _ _ _ d) => return d.msb
+  | _ => return false
 
 /-- The last of the next instructions that jumps back to `h`, and the number of instructions up to it. A body that calls a function, or that
 has more than a few branches, has no summary: this is known before any trial run. -/

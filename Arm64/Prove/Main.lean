@@ -627,7 +627,8 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
       if let some a := wordLit? w.pc then
         let n := (← get).opens.getD a 0 + 1
         modify fun s => { s with opens := s.opens.insert a n, due := if s.summ then none else some a }
-        loopStat.modify fun s => { s with opens := max s.opens n }
+        let back ← jumpsBack a
+        loopStat.modify fun s => { s with opens := max s.opens n, back := s.back || back }
     allPaths finish new
 
 partial def allPaths (finish : MVarId → X Unit) (new : Array MVarId) : X Unit := do
@@ -1922,7 +1923,7 @@ elab "a64_run" : tactic => do
     let saved ← Meta.saveState
     let (_, st) ← try ((runAll finish g).run cx).run {} catch ex => do
       -- an unknown number of iterations, or one that this path could not count: once more with loop summaries
-      unless (← loopStat.get).opens ≥ 2 || (← loopStat.get).trials ≥ 1 do throw ex
+      unless (← loopStat.get).opens ≥ 2 || (← loopStat.get).trials ≥ 1 || (← loopStat.get).back do throw ex
       a64Log fun _ => return s!"with loop summaries, since: {← ex.toMessageData.toString}"
       -- threads of the first run stop at their next step
       cx.failed.modify (·.or (some ex))
