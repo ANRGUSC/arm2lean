@@ -1,0 +1,153 @@
+diff --git a/Arm64/Prove/Exec.lean b/Arm64/Prove/Exec.lean
+index 747fc77..ef2d725 100644
+--- a/Arm64/Prove/Exec.lean
++++ b/Arm64/Prove/Exec.lean
+@@ -2,6 +2,7 @@ import Arm64.Prove.Wire
+ import Arm64.Prove.Start
+ import Std.Data.HashMap
+ import Std.Data.HashSet
++import Std.Sync.Mutex
+ /-!
+ The symbolic executor: a tactic that applies the rule of each instruction, keeps values in normal
+ form, decides conditions with the facts in the context and splits the goal where it can't.
+@@ -24,6 +25,10 @@ deriving instance ToExpr for Un
+ deriving instance ToExpr for Flags
+ deriving instance ToExpr for Instr
+ 
++/-- The kernel's work of a run, one theorem after another in a task beside the search: an environment that holds the theorems of all paths
++that are done (`Chain.add` in `Main.lean`). -/
++abbrev Chain := Std.Mutex (Task (Except Exception Environment))
++
+ structure Cx where
+   image : Image
+   imgE : Expr
+@@ -32,6 +37,9 @@ structure Cx where
+   maxSteps : Nat := 200000
+   /-- the first error of a path, so that the others stop -/
+   failed : IO.Ref (Option Exception)
++  /-- in a run with loop summaries: the kernel checks a path as soon as it is done. A run without summaries may still be given up, and
++  then its theorems would have been checked for nothing. -/
++  chain : Option Chain := none
+ 
+ structure Site where
+   i : Instr
+diff --git a/Arm64/Prove/Main.lean b/Arm64/Prove/Main.lean
+index b109373..1381c8a 100644
+--- a/Arm64/Prove/Main.lean
++++ b/Arm64/Prove/Main.lean
+@@ -503,6 +503,42 @@ def lengthWords : MetaM (Array Expr) := do
+     for x in ← smallVars b do unless out.contains x do out := out.push x
+   return out
+ 
++/-- Add the constants `ns` of `src`, and all that they need, to the environment of the chain. The kernel checks each of them there, in a task that
++follows the one before. A constant that `src` doesn't have comes from a path that ended earlier, so the chain has it already.
++After an error of the run the tasks that are left end at once. -/
++def Chain.add (c : Chain) (src : Environment) (ns : Array Name) : X Unit := do
++  let opts ← getOptions
++  let failed := (← read).failed
++  let act (env : Environment) : EIO Exception Environment := do
++    let mut env := env
++    -- a constant comes after those that it uses
++    let mut todo := ns.toList.map fun n => (n, false)
++    let mut seen : NameSet := {}
++    while !todo.isEmpty do
++      let (n, ready) :: rest := todo | break
++      todo := rest
++      if (env.checked.get.find? n).isSome then continue
++      let some info := src.find? n | throw (.error .missing m!"unknown constant {n}")
++      unless ready do
++        if seen.contains n then continue
++        seen := seen.insert n
++        todo := info.getUsedConstantsAsSet.foldl (fun l u => (u, false) :: l) ((n, true) :: todo)
++        continue
++      if let some ex ← failed.get then throw ex
++      let decl ← match info with
++        | .thmInfo v => pure (.thmDecl v)
++        | .defnInfo v => pure (.defnDecl v)
++        | _ => throw (.error .missing m!"constant {n}")
++      match env.addDeclCore (Core.getMaxHeartbeats opts).toUSize (maxRecDepth.get opts).toUSize decl none with
++      | .ok e => env := e
++      | .error e => throw (.error .missing (e.toMessageData opts))
++    return env
++  c.atomically do
++    let t ← get
++    set (← (EIO.mapTask (t := t) fun
++      | .ok env => act env
++      | .error e => throw e : BaseIO _))
++
+ /-- Prove a goal as a theorem of its own. What was built on the way is given back to the memory, and the kernel starts with
+ empty caches. -/
+ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
+@@ -523,6 +559,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
+   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
+   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
+   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
++  if let some c := (← read).chain then c.add env h.getUsedConstants
+   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
+   g.assign h
+ 
+@@ -537,7 +574,7 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
+   | _ => throwError "constant {n}"
+ 
+ /-- Prove `g` in a thread of its own. The result is the action that waits for the proof and assigns `g`. The thread leaves out the
+-kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. -/
++kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. In a run with a `Chain` they are there already. -/
+ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
+   let cx ← read; let es ← get
+   let mc ← readThe Meta.Context; let ms ← getThe Meta.State
+@@ -553,6 +590,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
+     let (h, envs) ← match ← IO.wait t with
+       | .ok r => pure r
+       | .error e => throw e
++    if (← read).chain.isSome then return ← g.assign h
+     match (← get).envs with
+     | some es => modify fun s => { s with envs := some (es ++ envs) }
+     | none => for c in h.getUsedConstants do adopt envs c
+@@ -1993,18 +2031,32 @@ def a64Run (mode : RunMode) : TacticM Unit := do
+     let saved ← Meta.saveState
+     let anyData := ((← getLCtx).findFromUserName? `fD).isSome
+     let again ← IO.mkRef (none : Option Nat)
++    -- the environment with all that a run with summaries has proved so far
++    let chain ← IO.mkRef (none : Option Chain)
++    let run (cx : Cx) (s : ES) : TacticM (Unit × ES) := do
++      unless s.summ do
++        chain.set none
++        return ← ((runAll finish g).run cx).run s
++      let c ← Std.Mutex.new (Task.pure (Except.ok (← getEnv)))
++      chain.set (some c)
++      let cx := { cx with chain := some c }
++      -- this thread leaves out the kernel as the others do: what it proves goes the same way
++      try withOptions (fun o => o.setBool `debug.skipKernelTC true) do
++        let r ← ((runAll finish g).run cx).run s
++        ((Chain.add c (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants).run cx).run' {}
++        return r
++      catch ex => cx.failed.modify (·.or (some ex)); throw ex
+     -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
+     let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
+       a64Log fun _ => return s!"{note}, since: {← ex.toMessageData.toString}"
+       cx.failed.modify (·.or (some ex))
+       withSummaries.set s.summ
+       saved.restore
+-      let cx ← unsafe mkCx imgE
+-      ((runAll finish g).run cx).run s
++      run (← unsafe mkCx imgE) s
+     -- the run as it was before the rule for later loops (`LoopLater.lean`)
+     let unrollAll := restart "without loop summaries and without the rule for later loops"
+     if mode == .summaries then withSummaries.set true
+-    let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
++    let (_, st) ← if mode == .summaries then run cx { summ := true } else
+      try ((runAll finish g).run cx).run {} catch ex => do
+       -- an unknown number of iterations may be what is in the way: once more with loop summaries
+       unless ← (anyLoop.run cx).run' {} do throw ex
+@@ -2027,6 +2079,11 @@ def a64Run (mode : RunMode) : TacticM Unit := do
+           -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
+           unless ← laterFired.get do throw ex
+           unrollAll ex { noLater := true }
++    -- from here on everything is in the environment that the kernel has checked
++    if let some c ← chain.get then
++      match ← IO.wait (← c.atomically get) with
++      | .ok env => setEnv env
++      | .error e => throw e
+     let ls ← loopStat.get
+     -- summaries of a run that failed are not in the proof, and a run that unrolls has none
+     let used := if st.summ then ls.used.length else 0

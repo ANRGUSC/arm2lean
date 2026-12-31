@@ -4,6 +4,7 @@ f=$1; shift; R=$PWD
 grep -m1 "model name" /proc/cpuinfo | tee -a "$ADHOC_OUT/summary.txt"
 for v in "$@"; do
   w=$(mktemp -d)/t; mkdir -p $w; cp -r $R/. $w/; cd $w
+  for c in ${v//+/ }; do c=${c%%.*}; [ -f scratch/$c.patch ] && git apply scratch/$c.patch; done
   python3 scratch/prof.py $v | tee -a "$ADHOC_OUT/summary.txt"
   s=$(date +%s); lake build Arm64.Prove CC2Lean checkproof > "$ADHOC_OUT/build-$v.txt" 2>&1; echo "$v build exit $? seconds $(( $(date +%s) - s ))" | tee -a "$ADHOC_OUT/summary.txt"
   export ARM2LEAN_WORK=$w/work ARM2LEAN_EVIDENCE=$w/ev PROVE_PARALLEL=1; mkdir -p $ARM2LEAN_WORK $ARM2LEAN_EVIDENCE
