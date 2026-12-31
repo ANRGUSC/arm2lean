@@ -582,8 +582,8 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | .summary g =>
             modify fun s => { s with atHead := true }
             return ← runAll finish g
-          | .split xs =>
-            if let some new ← splitFor g (.vars xs) then return ← allPaths finish new
+          | .split x =>
+            if let some new ← splitFor g x then return ← allPaths finish new
             if let some (e, _) ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
           | .none => pure ()
     else if let (some _, some a) := ((← get).due, wordLit? w.pc) then

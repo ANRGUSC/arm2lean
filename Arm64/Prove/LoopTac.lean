@@ -12,7 +12,7 @@ At the first instruction of a loop, the plan of a summary is found by trial runs
 3. The same with the invariants: they hold for `i + 1`, every access is inside its segment, and the values that are stored are functions
    of `i` and of what is known before the loop.
 The rule is the last resort: a run goes without it first. It is used when that run fails, or when a path comes back to a loop whose exit was open, the
-loop has a plan and nothing bounds its iterations by `unrollLimit`. If a step above fails, the loop is unrolled. A plan is only a guess: `startLoop` and `closeLoop` prove what they claim with `count_up`.
+loop has a plan and nothing bounds the iterations of all such loops of the path together by `unrollLimit`. If a step above fails, the loop is unrolled. A plan is only a guess: `startLoop` and `closeLoop` prove what they claim with `count_up`.
 -/
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
@@ -29,7 +29,8 @@ structure LoopStat where
   back : Bool := false
   deriving Inhabited
 initialize loopStat : IO.Ref LoopStat ← IO.mkRef {}
-/-- A loop with at most so many iterations is unrolled, one path for each, as long as that works. -/
+/-- Loops with at most so many iterations are unrolled, one path for each, as long as that works. For several loops in a row the numbers
+multiply. -/
 def unrollLimit : Nat := 64
 /-- Trial runs so far for a branch, in the run without summaries. A few are enough. -/
 initialize asked : IO.Ref (Std.HashMap Nat Nat) ← IO.mkRef {}
@@ -289,8 +290,9 @@ def shiftWords (es : Array Expr) : MetaM (Array Expr) := do
   return out
 
 /-- Find a plan by trial runs. The state is as before afterwards. If there is no plan because a side condition was not shown: the words
-that the registers of the loop are shifted by. A bound on a power of two is known once its exponent is. -/
-def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
+that the registers of the loop are shifted by, since a bound on a power of two is known once its exponent is, or the condition that an
+address depends on. -/
+def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Option Want) := do
   let lctx ← getLCtx
   let outer (e : Expr) (ok : Array Expr := #[]) : Bool := !e.hasMVar && !e.hasAnyFVar fun f => !lctx.contains f && !ok.contains (.fvar f)
   let goal (w : WPv) : X MVarId := return (← mkFreshExprSyntheticOpaqueMVar w.expr).mvarId!
@@ -417,18 +419,23 @@ def planLoop (w : WPv) (h last len : Nat) : X (Option Plan × Array Expr) := do
       invs := invs.filter (!b.contains ·)
     throwError "invariants"
   let r ← tryCatchRuntimeEx (do let r ← act; return Except.ok r) fun ex => return .error (← ex.toMessageData.toString)
-  let wanted := (← get).want.isSome
+  let wanted := (← get).want
   saved.restore; set st
   match r with
   | .ok p =>
     if let some p := p then
       a64Log fun _ => return s!"loop {h}: steps {repr p.steps} invariants {← p.invs.mapM fun e => return toString (← ppExpr e)}"
-    return (p, #[])
+    return (p, none)
   | .error m => a64Log fun _ => return s!"loop {h}: no summary: {m}"
-                let xs ← if wanted then shiftWords (← moving.get) else pure #[]
-                -- after a split on these words there may be a plan
-                if xs.isEmpty then modify fun s => { s with hopeless := h :: s.hopeless }
-                return (none, xs)
+                let split : Option Want ← match wanted with
+                  | none => pure none
+                  | some (.cond p) => pure (if outer p then some (.cond p) else none)
+                  | some _ => do
+                    let xs ← shiftWords (← moving.get)
+                    pure (if xs.isEmpty then none else some (.vars xs))
+                -- after this split there may be a plan
+                if split.isNone then modify fun s => { s with hopeless := h :: s.hopeless }
+                return (none, split)
 
 /-- `Same` for contents that agree one by one, `hs` proves `∀ j, a.get j = b.get j`. -/
 def sameList (as bs hs : List Expr) : MetaM Expr := do
@@ -463,8 +470,8 @@ def convE (w : WPv) (r' C' hr hC h : Expr) : MetaM Expr :=
 inductive Head where
   /-- the new goal is any iteration -/
   | summary (g : MVarId)
-  /-- these words must be known first -/
-  | split (xs : Array Expr)
+  /-- this must be known first -/
+  | split (w : Want)
   | none
 
 /-- Summarise the loop at the head of which the goal is, if there is one. -/
@@ -474,11 +481,11 @@ def startLoop (g : MVarId) (w : WPv) (h : Nat) : X Head := g.withContext do
   if (← get).unroll.contains (h, last) || (← get).hopeless.contains h then return .none
   loopStat.modify fun s => { s with trials := s.trials + 1 }
   let t0 ← IO.monoMsNow
-  let (p?, xs) ← planLoop w h last len
+  let (p?, split?) ← planLoop w h last len
   let t1 ← IO.monoMsNow
   a64Log fun _ => return s!"plan {h} {last} {t1 - t0} ms"
   let some p := p? | do
-    unless xs.isEmpty do return .split xs
+    if let some x := split? then return .split x
     modify fun s => { s with unroll := (h, last) :: s.unroll }; return .none
   let cs := listElems w.C
   let act : Y MVarId := do
@@ -526,7 +533,7 @@ where
     return e
 
 /-- In the run without summaries: this path is at the head of a loop again after a condition in it was open, so the number of iterations is
-not known. Whether the loop has a summary and may take more than `unrollLimit` iterations. If not, the run goes on as before. -/
+not known. Whether the loop has a summary and may take more than `unrollLimit` iterations, alone or together with those before it. If not, the run goes on as before. -/
 def summaryDue (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   let some b := (← get).due | return false
   let some (last, len) ← lastBranch? h | return false
@@ -536,10 +543,22 @@ def summaryDue (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   if n ≥ 4 then return false
   asked.modify (·.insert b (n + 1))
   loopStat.modify fun s => { s with trials := s.trials + 1 }
-  let (some p, _) ← planLoop w h last len | return false
+  let p ← match ← planLoop w h last len with
+    | (some p, _) => pure p
+    | (none, some (.vars _)) => return true
+    | _ => return false
+  let before := ((← get).passed.filter (·.1 != b)).foldl (fun k x => k * x.2) 1
   for v in p.invs do
     let (``LE.le, #[_, _, _, m]) := (mkApp v (wordLit 0)).headBeta.getAppFnArgs | continue
-    if let (some _, _) ← (omegaProve (leE m (mkNatLit unrollLimit))).run #[] then return false
+    let mut k := unrollLimit
+    unless (← (omegaProve (leE m (mkNatLit k))).run #[]).1.isSome do continue
+    -- a closer bound, by halves
+    while k > 1 do
+      unless (← (omegaProve (leE m (mkNatLit (k / 2)))).run #[]).1.isSome do break
+      k := k / 2
+    if before * k > unrollLimit then return true
+    modify fun s => { s with passed := (b, k) :: s.passed.filter (·.1 != b) }
+    return false
   return true
 
 /-- One store on top of the filled part `fill off (s * i) (gen s v) f0`: the filled part of the next iteration, with the proof. -/

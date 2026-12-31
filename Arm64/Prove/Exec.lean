@@ -72,6 +72,8 @@ structure ES where
   due : Option Nat := none
   /-- heads of loops for which a trial run on this path has failed -/
   hopeless : List Nat := []
+  /-- loops on this path that have a summary and are unrolled: a branch in each, and the bound on its iterations -/
+  passed : List (Nat × Nat) := []
   nat : Std.HashMap FVarId (Expr × Array FVarId) := {}
   /-- in a thread of its own: the environments of the threads that it started and that are done -/
   envs : Option (Array Environment) := none
