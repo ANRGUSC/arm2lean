@@ -1712,8 +1712,10 @@ def withFact (fact proof : Expr) (k : Y (Option Expr)) : Y (Option Expr) :=
 
 /-- Bounds for the values in `A` that were read from a table of the image at an index that is not known: such a value is at most
 the largest entry that its index can reach. The index is bounded as tightly as the facts allow, since entries of other
-tables may follow. Returns facts `(rom.read sz (i + k)).toNat ≤ B` with proofs, for the reads that have no bound in the context yet. -/
-def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
+tables may follow. Returns facts `(rom.read sz (i + k)).toNat ≤ B` with proofs, for the reads that have no bound in the context yet.
+With `strided` only the entries count that an index with a stride can reach, as in a table of records where one field is read: then the
+reads that have a bound already get a second one if it is tighter. -/
+def tableBounds (A : Expr) (strided : Bool := false) : Y (Array (Expr × Expr)) := do
   let img := (← read).image; let imgE := (← read).imgE
   let mut reads : Array Expr := #[]
   let isRead (t : Expr) : Bool := t.isAppOfArity ``Mem.read 3 && t.getAppArgs[0]!.isAppOfArity ``Image.rom 1 && !t.hasLooseBVars
@@ -1732,12 +1734,15 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
     let tN := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) t
     -- a bound that is known already
     let mut known := false
+    let mut knownB := 2 ^ 64
     for d in ← getLCtx do
       if d.isImplementationDetail then continue
       match (← instantiateMVars d.type).getAppFnArgs with
       | (``LE.le, #[_, _, a, _]) | (``LT.lt, #[_, _, a, _]) => if a == tN then known := true
       | _ => pure ()
-    if known then continue
+      if strided then if let (``LE.le, #[_, _, a, b]) := (← instantiateMVars d.type).getAppFnArgs then
+        if a == tN then if let some b := b.nat? <|> b.rawNatLit? then knownB := min knownB b
+    if known && !strided then continue
     let #[_, szE, addr] := t.getAppArgs | continue
     let some sz := (match szE.constName? with
       | some ``Size.b => some Size.b | some ``Size.h => some Size.h | some ``Size.w => some Size.w | some ``Size.x => some Size.x
@@ -1775,16 +1780,15 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
         let pred ← withLocalDeclD `i (mkConst ``Nat) fun i => do mkLambdaFVars #[i] (← le (← mkAdd (mkRawNatLit j0) i))
         let hc ← auxThm "largest entry" (← mkEq (mkApp2 (mkConst ``allB) (mkRawNatLit m) pred) (mkConst ``true)) boolRfl
         return mkAppN (mkConst ``part_of) #[pB, mkRawNatLit j0, mkRawNatLit m, hc]
-    -- no news if the largest entry fills the width: then a table of records may hold small values at the one place of a record that
-    -- the index reaches
-    if B + 1 ≥ 2 ^ (8 * sz.bytes) then
+    if strided then
+      -- a table of records may hold small values at the one place of a record that the index reaches
       let some (g, r, hr) ← numberStride iN sz.bytes | continue
       if r + sz.bytes > g || r ≥ n then continue
       let cnt := (n - r + g - 1) / g
       let len := g * (cnt - 1) + r + sz.bytes
       let some (TE, hP) ← (try some <$> packedTable imgE kE len catch _ => pure none : MetaM _) | continue
       let B := (List.range cnt).foldl (fun m e => max m (img.rom.read sz (BitVec.ofNat 64 (g * e + r + k))).toNat) 0
-      if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
+      if B + 1 ≥ 2 ^ (8 * sz.bytes) || B ≥ knownB then continue
       let szB := mkApp (mkConst ``Size.bytes) szE
       let hAll ← allLe cnt fun e => do
         return mkApp2 (mkConst ``Nat.ble) (mkApp3 (mkConst ``rdP) TE (← mkAdd (← mkMul (mkRawNatLit g) e) (mkRawNatLit r)) szB) (mkNatLit B)
@@ -1793,6 +1797,8 @@ def tableBounds (A : Expr) : Y (Array (Expr × Expr)) := do
         mkNatLit B, hp, hr, boolRfl, boolRfl, hAll]
       out := out.push (fact, mkExpectedPropHint proof fact)
       continue
+    -- no news if the largest entry fills the width
+    if B + 1 ≥ 2 ^ (8 * sz.bytes) then continue
     -- the entries as one number, read by the kernel a stretch at a time: a read through the image would cost it
     -- thousands of steps, and it keeps the numbers of one check until the check ends
     let some (TE, hP) ← (try some <$> packedTable imgE kE n catch _ => pure none : MetaM _) | continue
@@ -2008,6 +2014,11 @@ where
     let bounds ← tableBounds A
     unless bounds.isEmpty do
       let r? ← bounds.foldr (fun (fact, proof) k => withFact fact proof k) attempt
+      if let some r := r? then return r
+    -- the same with the entries at the stride of the index only
+    let more ← tableBounds A (strided := true)
+    unless more.isEmpty do
+      let r? ← (bounds ++ more).foldr (fun (fact, proof) k => withFact fact proof k) attempt
       if let some r := r? then return r
     want (.vars vs) m!"table load from {A}"
   codeLoad (nm : List (Name × Expr)) (A pA : Expr) (sz : Size) : Y Expr := do

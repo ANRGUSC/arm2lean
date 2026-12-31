@@ -1851,47 +1851,33 @@ truth tables, for all inputs at once), the goal is one about a single number bel
 /-- A value read from the image. -/
 def isRomRead (e : Expr) : Bool := e.isAppOfArity ``Mem.read 3 && e.getAppArgs[0]!.isAppOfArity ``Image.rom 1
 
-/-- Evaluates `e` far enough that inputs occur only inside numbers of type `Nat` and values read from the image. -/
-partial def expose (e : Expr) (fuel : Nat := 64) : MetaM Expr := do
+/-- Evaluates `e` far enough that inputs occur only inside parts that `stop` accepts, and values read from the image. The parts of a
+term come first, so what is a function of an accepted number stays folded. -/
+partial def expose (stop : Expr → MetaM Bool) (e : Expr) (fuel : Nat := 64) : MetaM Expr := do
   let e := e.consumeMData
   if !e.hasFVar then return e
   if fuel == 0 || e.isFVar then throwError "cut: an input outside of numbers"
   if isRomRead e then return e
-  if (← whnfR (← inferType e)).isConstOf ``Nat then return e
+  if ← stop e then return e
   let saved ← saveState
-  -- the parts first: what is a function of a number stays folded
   let r? ← (do
     unless e.isApp do throwError "cut: no application"
     let f := e.getAppFn
     if f.hasFVar then throwError "cut: an input in a function"
-    let args ← e.getAppArgs.mapM fun a => if a.hasFVar then expose a (fuel - 1) else pure a
+    let args ← e.getAppArgs.mapM fun a => if a.hasFVar then expose stop a (fuel - 1) else pure a
     return some (mkAppN f args) : MetaM (Option Expr)) <|> (do saved.restore; return none)
   if let some r := r? then return r
   let some e' ← tStep? e | throwError "cut: an input outside of numbers"
-  expose e' (fuel - 1)
+  expose stop e' (fuel - 1)
 
-/-- The numbers of `e` that depend on inputs and are not part of a value read from the image, the outermost ones, and the values
-read from the image. -/
-partial def cutParts (e : Expr) : MetaM (Array Expr × Array Expr) := do
-  let rec reads (e : Expr) (acc : Array Expr) : Array Expr :=
-    if !e.hasFVar || e.hasLooseBVars then acc else
-    let acc := if isRomRead e && !acc.contains e then acc.push e else acc
-    match e with
-    | .app f a => reads a (reads f acc)
-    | .mdata _ b => reads b acc
-    | _ => acc
-  let rec go (e : Expr) (nums rds : Array Expr) : MetaM (Array Expr × Array Expr) := do
-    let e := e.consumeMData
-    if !e.hasFVar then return (nums, rds)
-    if isRomRead e then return (nums, reads e rds)
-    if !e.isFVar then if (← whnfR (← inferType e)).isConstOf ``Nat then
-      -- a number of a value that was read is a function of that value
-      if (e.find? isRomRead).isSome then return (nums, reads e rds)
-      return (if nums.contains e then nums else nums.push e, rds)
-    let mut nums := nums; let mut rds := rds
-    for a in e.getAppArgs do (nums, rds) ← go a nums rds
-    return (nums, rds)
-  go e #[] #[]
+/-- The values read from the image in a term, evaluated as far as they show. -/
+partial def romReads (e : Expr) (acc : Array Expr := #[]) : Array Expr :=
+  if !e.hasFVar || e.hasLooseBVars then acc else
+  let acc := if isRomRead e && !acc.contains e then acc.push e else acc
+  match e with
+  | .app f a => romReads a (romReads f acc)
+  | .mdata _ b => romReads b acc
+  | _ => acc
 
 /-- The Boolean term of a goal `b = true`. -/
 def boolGoal? (P : Expr) : Option Expr :=
@@ -1902,52 +1888,62 @@ def boolGoal? (P : Expr) : Option Expr :=
 /-- As described above. -/
 def cutProve (P : Expr) (hyps : Array Expr) (narrow : Expr → MetaM (Option (Nat × Expr))) : MetaM (Option Expr) := do
   let some b := boolGoal? P | return none
+  let rds := romReads b
+  if rds.isEmpty then return none
   let saved ← saveState
   try
-    let b' ← expose b
-    let (nums, rds) ← cutParts b'
-    a64Log fun _ => return s!"cut: {nums.size} numbers, {rds.size} values of tables"
-    let #[u] := nums | throwError "cut: not one number of the contract"
     let boolT := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
     let wordTy := mkApp (mkConst ``BitVec) (mkNatLit 64)
     let natTy := mkConst ``Nat
-    -- inputs to try: one word, as far as the facts let it go
-    let xs := (collectFVars {} u).fvarIds
-    let #[xv] := xs | throwError "cut: more than one input"
-    let x := mkFVar xv
-    let some wx ← isBV? (← xv.getType) | throwError "cut: the input is not a word"
-    let mut U := 2 ^ wx - 1
-    for h in hyps do
-      if let some (y, some n, _, _) ← wordFact h then if y == x then U := min U n
-    let vals (e : Expr) : MetaM (Array Nat) := (Array.range 24).mapM fun i => do
-      let v := if i < 8 then U * i / 8 else (U * i / 24 + 7919 * i * i + 37) % (U + 1)
-      kernelNat (e.replaceFVar x (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit wx) (mkRawNatLit v)))
-    let uv ← vals u
     for R in rds do
+      -- inputs to try: one word, as far as the facts let it go
+      let #[xv] := (collectFVars {} R).fvarIds | continue
+      let x := mkFVar xv
+      let some wx ← isBV? (← xv.getType) | continue
+      let mut U := 2 ^ wx - 1
+      for h in hyps do
+        if let some (y, some n, _, _) ← wordFact h then if y == x then U := min U n
+      let at_ (i : Nat) : Expr :=
+        let v := if i < 8 then U * i / 8 else (U * i / 24 + 7919 * i * i + 37) % (U + 1)
+        mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit wx) (mkRawNatLit v)
+      let RN := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) R
+      let rv ← (Array.range 24).mapM fun i => kernelNat (RN.replaceFVar x (at_ i))
+      if rv.all (· == rv[0]!) then continue
+      -- numbers of the contract that have the values of `R` at these inputs
+      let found ← IO.mkRef (none : Option Expr)
+      let seen ← IO.mkRef ({} : Std.HashMap Expr Bool)
+      let stop (e : Expr) : MetaM Bool := do
+        if let some r := (← seen.get)[e]? then return r
+        let ok ← (do
+          unless (← whnfR (← inferType e)).isConstOf ``Nat do return false
+          for i in [0:24] do
+            unless (← kernelNat (e.replaceFVar x (at_ i))) == rv[i]! do return false
+          return true : MetaM Bool) <|> pure false
+        seen.modify (·.insert e ok)
+        if ok && (e.find? isRomRead).isNone && (← found.get).isNone then found.set (some e)
+        return ok
+      let some b' ← (try some <$> expose stop b catch _ => pure none) | continue
+      let some u ← found.get | continue
       -- `Q R u` with nothing else that depends on the input
       let some Q ← withLocalDeclD `r wordTy fun r => withLocalDeclD `y natTy fun y => do
-          let q := (b'.replace fun e => if e == R then some r else if e == u then some y else none)
-          let Q ← mkLambdaFVars #[r, y] q
+          let Q ← mkLambdaFVars #[r, y] (b'.replace fun e => if e == R then some r else if e == u then some y else none)
           return if Q.hasFVar then none else some Q | continue
-      let RN := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) R
-      let rv ← vals RN
-      unless rv == uv do
-        a64Log fun _ => return s!"cut: values {rv.toList.take 6} of a table, {uv.toList.take 6} of the contract"
-        a64Log fun _ => return s!"cut: the value of a table is not the contract's number"
-        continue
-      -- the bound that the context has, else the largest value seen, rounded up
-      let mut n := 2 ^ (uv.foldl max 1).log2 * 2
+      -- the bound that the context has, or the largest value seen, rounded up
+      let mut n := 2 ^ ((rv.foldl max 1).log2 + 1)
       for d in ← getLCtx do
         if d.isImplementationDetail then continue
         if let (``LE.le, #[_, _, a, c]) := (← instantiateMVars d.type).getAppFnArgs then
-          if a == RN then if let some k := c.nat? <|> c.rawNatLit? then n := max n (k + 1)
-      if n > 4096 then throwError "cut: the values are not few"
+          if a == RN then if let some k := c.nat? <|> c.rawNatLit? then
+            if k + 1 ≤ 2 * n then n := k + 1
+      if n > 4096 then continue
       let hQ ← withLocalDeclD `y natTy fun y => do
         mkLambdaFVars #[y] (mkApp2 Q (mkApp2 (mkConst ``BitVec.ofNat) (mkNatLit 64) y) y).headBeta
       -- the small goal first: it is cheap
       let small := mkApp2 (mkConst ``allB) (mkRawNatLit n) hQ
       match ← quickWhnf small with
-      | .ok r => unless r.isConstOf ``Bool.true do throwError "cut: the goal about one number is false"
+      | .ok r => unless r.isConstOf ``Bool.true do
+        a64Log fun _ => return s!"cut: the goal about one number below {n} is false"
+        continue
       | .error _ => throwError "cut: evaluation failed"
       let hS ← auxThm "cut: small goal" (← mkEq small (mkConst ``true)) boolT
       let nE := mkRawNatLit n
@@ -1959,30 +1955,44 @@ def cutProve (P : Expr) (hyps : Array Expr) (narrow : Expr → MetaM (Option (Na
       let r := mkAppN (mkConst ``cut_value) #[wordTy, Q, enc, R, RN, u, nE, mkApp2 (mkConst ``word_ofNat_toNat) (mkNatLit 64) R, hE, hS]
       a64Log fun _ => return s!"cut: one number below {n}"
       return some (mkExpectedPropHint r P)
-    throwError "cut: no value of a table equals the number"
+    throwError "cut: no value of a table equals a number of the contract"
   catch ex =>
     saved.restore
     a64Log fun _ => return s!"{← ex.toMessageData.toString}"
     return none
 
-/-- A goal `b = true` where bounds decide each number of the contract that depends on an input: with those numbers it is closed. -/
+/-- A goal `b = true` where bounds decide the numbers of the contract that depend on an input: with those numbers it is closed. -/
 def boundsProve (P : Expr) (hyps : Array Expr) : MetaM (Option Expr) := do
   let some b := boolGoal? P | return none
+  unless (romReads b).isEmpty do return none
   let saved ← saveState
   try
-    let b' ← expose b
-    let (nums, rds) ← cutParts b'
-    unless rds.isEmpty do throwError "bounds: a value of a table"
-    let #[u] := nums | throwError "bounds: not one number of the contract"
-    let some (n, h) ← bNat { hyps, cache := ← IO.mkRef {}, fuel := ← IO.mkRef 2000 } u | throwError "bounds: the number stays open"
-    let Q ← withLocalDeclD `y (mkConst ``Nat) fun y => do mkLambdaFVars #[y] (b'.replace fun e => if e == u then some y else none)
-    if Q.hasFVar then throwError "bounds: the input stays"
-    let q := mkApp Q (mkNatLit n)
-    match ← quickWhnf q with
+    let nums ← IO.mkRef (#[] : Array (Expr × Nat × Expr))
+    let stop (e : Expr) : MetaM Bool := do
+      unless e.isAppOf ``ite || e.isAppOf ``cond || e.isAppOf ``List.foldl do return false
+      unless (← whnfR (← inferType e)).isConstOf ``Nat do return false
+      if (← nums.get).any (·.1 == e) then return true
+      let some (n, h) ← bNat { hyps, cache := ← IO.mkRef {}, fuel := ← IO.mkRef 2000 } e | return false
+      nums.modify (·.push (e, n, h))
+      return true
+    let b' ← expose stop b
+    -- one number after the other
+    let us ← nums.get
+    let mut cur := b'
+    let mut steps : Array (Expr × Expr × Nat × Expr) := #[]
+    for (u, n, h) in us do
+      let c := cur
+      let Q ← withLocalDeclD `y (mkConst ``Nat) fun y => do mkLambdaFVars #[y] (c.replace fun e => if e == u then some y else none)
+      steps := steps.push (Q, u, n, h)
+      cur := Q.bindingBody!.instantiate1 (mkNatLit n)
+    if cur.hasFVar then throwError "bounds: the input stays"
+    match ← quickWhnf cur with
     | .ok r => unless r.isConstOf ``Bool.true do throwError "bounds: false"
     | .error _ => throwError "bounds: evaluation failed"
-    a64Log fun _ => return s!"bounds: the contract's number is {n}"
-    return some (mkExpectedPropHint (mkAppN (mkConst ``cut_number) #[Q, u, mkNatLit n, h, mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)]) P)
+    a64Log fun _ => return s!"bounds: numbers of the contract {us.toList.map (·.2.1)}"
+    let mut prf := mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``true)
+    for (Q, u, n, h) in steps.reverse do prf := mkAppN (mkConst ``cut_number) #[Q, u, mkNatLit n, h, prf]
+    return some (mkExpectedPropHint prf P)
   catch ex =>
     saved.restore
     a64Log fun _ => return s!"{← ex.toMessageData.toString}"
