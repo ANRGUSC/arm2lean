@@ -92,6 +92,30 @@ end g
                     last = r.stdout.strip().split('\n')[-1]
                     self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], want, r.stdout + r.stderr)
 
+    def test_tables_at_a_long_index(self):
+        """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it
+        is wrong for one entry, and when the index can pass the end of the table."""
+        def run(elf, text, name):
+            with tempfile.TemporaryDirectory() as t:
+                c = pathlib.Path(t) / 'c.lean'
+                c.write_text(text)
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', EX / 'contracts/shade_of.json', '--contract', c,
+                                    '--name', f'{name}.contract', '--out', t], cwd=ROOT, capture_output=True, text=True)
+                last = r.stdout.strip().split('\n')[-1]
+                return r.returncode, json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
+        good = (EX / 'contracts/shade_of.lean').read_text()
+        with self.subTest('a wrong entry'):  # the entry of level 12345 is 145
+            wrong = good.replace('level * level / 1048576', '(if level = 12345 then 144 else level * level / 1048576)')
+            self.assertNotEqual(wrong, good)
+            rc, row, out = run(EX / 'elf/shade_of.elf', wrong, 'shade_of')
+            self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
+        with self.subTest('an index past the end'):
+            past = good.replace('shade_of', 'shade_past_end').replace('if level < 16384 then level * level / 1048576 else 255',
+                                                                      'level % 16384 * (level % 16384) / 1048576')
+            self.assertIn('level % 16384', past)
+            rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
+            self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
+
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             self.assertIsNone(core.compile_module(pathlib.Path(t), 'M', 'def x := 1\n', 60)[3])
