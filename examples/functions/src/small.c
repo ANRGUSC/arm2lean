@@ -59,7 +59,7 @@ void note_bytes(uint32_t *to, const uint8_t *from, uint32_t len) {
 uint64_t find_first(const uint8_t *p, uint8_t wanted) { uint64_t k = 0; while (p[k] != wanted) k++; return k; }
 /* rounds that only the contract bounds: the first digit behind the point that is not 0, of a fraction of 128 bits, as a mark from a table. Each round
    multiplies two words by ten, with a carry from the lower to the upper one. What is left of the fraction stays in place */
-static const uint8_t marks[10] = {97, 99, 101, 103, 105, 107, 109, 111, 113, 115};
+static const uint8_t marks[11] = {97, 99, 101, 103, 105, 107, 109, 111, 113, 115, 117};
 uint32_t first_digit(uint64_t *f) {
     uint64_t lo = f[0], hi = f[1], digit;
     do {

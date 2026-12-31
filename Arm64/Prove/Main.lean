@@ -296,7 +296,9 @@ where
               let g' ← try g'.clear h catch _ => pure g'
               return ← absorb g' h'
   if let some (_, a, b) := P.eq? then
-    if (a.isFVar && !b.containsFVar a.fvarId!) || (b.isFVar && !a.containsFVar b.fvarId!) then
+    -- a name of a run by rounds stays, with what it stands for
+    let named ← if (← get).rounds then (do return (← Rounds.names).any fun (x, _) => x == a || x == b : MetaM Bool) else pure false
+    if !named then if (a.isFVar && !b.containsFVar a.fvarId!) || (b.isFVar && !a.containsFVar b.fvarId!) then
       if let some g ← (observing? (m := MetaM) (subst g h) : MetaM _) then
         let some g ← renorm g none | return none
         return ← evalFacts g
@@ -602,10 +604,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     if (← get).rounds then
       if let some a := wordLit? w.pc then
         if (← get).atHead then modify fun s => { s with atHead := false } else
-          let some g ← atHeadOf g w a ownDefs | return
-          if (← head? a).isSome then
-            modify fun s => { s with atHead := true }
-            return ← runAll finish g
+          let some g ← beforeStep g w a ownDefs | return
+          modify fun s => { s with atHead := true }
+          return ← runAll finish g
     -- the lemma about the instruction must outlive a failed step
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
@@ -2090,7 +2091,7 @@ def roundsRun : TacticM Unit := do
       if d.isImplementationDetail || !(← isProp d.type) then continue
       let ty ← instantiateMVars d.type
       if ty.isAppOf ``Held || ty.isAppOf ``Env.Ok then continue
-      if (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
+      if ty.sizeWithoutSharing > 100 || (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
     return g
   replaceMainGoal [g]
   a64Run .rounds

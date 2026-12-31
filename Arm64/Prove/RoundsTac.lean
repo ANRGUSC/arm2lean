@@ -31,15 +31,36 @@ def nearWord (e : Expr) : Bool :=
   let (_, s) := (parseLin e).run {}
   s.atoms.size ≤ 1 && s.atoms.all onlyMoved
 
-/-- Name what was computed, the smaller values first, so that a later one is written with the names of the earlier ones. -/
-def nameValues (g : MVarId) (w : WPv) : X (MVarId × WPv) := do
+/-- Values of 32 or 64 bits. -/
+def tyIsWord (e : Expr) : Bool := match e.getAppFnArgs with
+  | (``ite, #[t, _, _, _, _]) | (``HAdd.hAdd, #[_, _, t, _, _, _]) | (``HSub.hSub, #[_, _, t, _, _, _]) | (``HMul.hMul, #[_, _, t, _, _, _])
+  | (``HXor.hXor, #[_, _, t, _, _, _]) | (``HAnd.hAnd, #[_, _, t, _, _, _]) | (``HOr.hOr, #[_, _, t, _, _, _]) | (``HAppend.hAppend, #[_, _, t, _, _, _])
+  | (``HShiftLeft.hShiftLeft, #[_, _, t, _, _, _]) | (``HShiftRight.hShiftRight, #[_, _, t, _, _, _]) | (``HDiv.hDiv, #[_, _, t, _, _, _])
+  | (``HMod.hMod, #[_, _, t, _, _, _]) | (``Neg.neg, #[t, _, _]) => (tyWidth? t).any (32 ≤ ·)
+  | (``BitVec.setWidth, #[_, w, _]) | (``BitVec.signExtend, #[_, w, _]) | (``BitVec.extractLsb', #[_, _, w, _]) | (``BitVec.not, #[w, _])
+  | (``BitVec.rotateRight, #[w, _, _]) | (``BitVec.sshiftRight, #[w, _, _]) | (``BitVec.sdiv, #[w, _, _]) => (natLit? w).any (32 ≤ ·)
+  | _ => false
+
+/-- An upper bound from the operations that a word is made of, if it leaves out the upper half. -/
+def smallBound (v : Expr) (n : Nat) : MetaM (Option (Nat × Expr)) := do
+  let some (k, h) ← (try numberUpper (Rounds.numOf n v) catch _ => pure none) | return none
+  if k + 1 < 2 ^ (n / 2) then return some (k, mkExpectedPropHint h (leE (Rounds.numOf n v) (mkNatLit k))) else return none
+
+/-- A whole register that was put together from the input. It gets its name at once, before anything is computed with it: the contract reads the
+same bytes as a number, and from then on both speak of one word. -/
+def inputWord (e : Expr) : Bool := (appParts? e).isSome && onlyMoved e
+
+/-- Name what was computed (`all`), or only words of the input, the smaller values first, so that a later one is written with the names of the
+earlier ones. A small bound that follows from the operations stays known: a name can be the index of a table. -/
+def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
   let bases := (collectFVars {} w.G).fvarSet
   let mut g := g; let mut w := w
   for _ in [0:40] do
-    let vals := (valuesOf w.r (mkConst ``Unit) w.C).filterMap fun v =>
+    let vals := (valuesOf w.r (if all then w.f else mkConst ``Unit) w.C).filterMap fun v =>
+      if inputWord v then some v else if !all then none else
       -- a 32-bit value keeps its width
       let v := match v.getAppFnArgs with | (``BitVec.setWidth, #[_, _, u]) => if (wordLit? u).isNone then u else v | _ => v
-      if v.isFVar || onlyMoved v || v.hasAnyFVar bases.contains || nearWord v then none else some v
+      if v.isFVar || !tyIsWord v || onlyMoved v || v.hasAnyFVar bases.contains || nearWord v then none else some v
     let v? := vals.foldl (init := none) fun (m : Option Expr) v => match m with
       | some u => if v.approxDepth < u.approxDepth then some v else m
       | none => some v
@@ -48,12 +69,19 @@ def nameValues (g : MVarId) (w : WPv) : X (MVarId × WPv) := do
     let g0 := g
     let (g', w') ← g0.withContext do
       let α ← inferType v
+      let some n ← Rounds.width? v | throwError "width"
+      let bound ← smallBound v n
       let new ← withLocalDeclD `n α fun x => do
         withLocalDeclD `hn (mkApp (mkConst ``Held) (← mkEq x v)) fun h => do
-          mkForallFVars #[x, h] (ty.replace fun t => if t == v then some x else none)
+          let ty := ty.replace fun t => if t == v then some x else none
+          let ty ← match bound with
+            | some (k, _) => mkArrow (leE (Rounds.numOf n x) (mkNatLit k)) ty
+            | none => pure ty
+          mkForallFVars #[x, h] ty
       let m ← mkFreshExprSyntheticOpaqueMVar new
-      g0.assign (mkApp2 m v (mkExpectedPropHint (← mkEqRefl v) (mkApp (mkConst ``Held) (← mkEq v v))))
-      let (_, g') ← m.mvarId!.introNP 2
+      let pf := mkApp2 m v (mkExpectedPropHint (← mkEqRefl v) (mkApp (mkConst ``Held) (← mkEq v v)))
+      g0.assign (match bound with | some (_, h) => mkApp pf h | none => pf)
+      let (_, g') ← m.mvarId!.introNP (if bound.isSome then 3 else 2)
       let some w' := wp? (← instantiateMVars (← g'.getType)).consumeMData | throwError "state"
       return (g', w')
     g := g'; w := w'
@@ -89,7 +117,8 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
     if d.isImplementationDetail then continue
     let ty ← instantiateMVars d.type
     if ← isProp ty then
-      unless ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isAppOf ``Held || ty.isForall && !ty.isArrow do from_ := from_.push ty
+      -- also what the names stand for: a contract may take apart what the code has computed at once
+      unless ty.isAppOf ``Env.Ok || ty.isAppOf ``Again || ty.isAppOf ``Held && !ty.appArg!.isAppOf ``Eq || ty.isForall && !ty.isArrow do from_ := from_.push ty
     else if let some n ← Rounds.width? d.toExpr then if n ≥ 32 then own := own.push d.toExpr
   -- values of the image are read at indexes; the reads themselves are no numbers of a contract
   let words ← Rounds.wordsIn from_ fun t => t.isAppOfArity ``Mem.read 3 && !t.appArg!.isApp
@@ -136,17 +165,18 @@ def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.
   let (_, g') ← (← g.assert `hrounds (mkApp (mkConst ``Held) r.expr) h).intro1P
   return some (← g'.tryClear d.fvarId)
 
-/-- At the head of a loop: names, then the premise. `none`: the path is impossible. -/
-def atHeadOf (g : MVarId) (w : WPv) (a : Nat) (ownDefs : Name → MetaM (Array Name)) : X (Option MVarId) := do
-  if (← head? a).isNone then return g
+/-- Before an instruction: names for whole words of the input, for all values before a branch and at the head of a loop, and there the premise
+comes next. `none`: the path is impossible. -/
+def beforeStep (g : MVarId) (w : WPv) (a : Nat) (ownDefs : Name → MetaM (Array Name)) : X (Option MVarId) := do
+  let isHead := (← head? a).isSome
+  let branches := match ← peek a with | some (.bcond ..) | some (.cbz ..) | some (.tbz ..) => true | _ => false
+  let (g, w) ← nameValues g w (isHead || branches)
+  unless isHead do return g
   let n := (← get).arrivals.getD a 0
   if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
   modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
-  let (g, w) ← nameValues g w
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
   premise g w (← contractIds w ownDefs)
-
-theorem word_cases {n : Nat} {P : BitVec n → Prop} (w : BitVec n) (h : ∀ x, P x) : P w := h w
 
 /-- The postcondition, evaluated. What is left is about words that are unknowns from here on, with the bounds of the small ones. -/
 def conclusion (g : MVarId) (ids : Array Ident) : X (Option MVarId) := g.withContext do
@@ -163,14 +193,13 @@ def conclusion (g : MVarId) (ids : Array Ident) : X (Option MVarId) := g.withCon
       let ty ← instantiateMVars (← g.getType)
       unless (ty.find? (· == u)).isSome do return g
       let some n ← Rounds.width? u | return g
-      let bound ← (try numberUpper (Rounds.numOf n u) catch _ => pure none)
-      let bound := bound.filter fun (k, _) => k + 1 < 2 ^ (n / 2)
+      let bound ← smallBound u n
       let le (x : Expr) (k : Nat) := leE (Rounds.numOf n x) (mkNatLit k)
       let new ← withLocalDeclD `u (← inferType u) fun x => do
         let ty := ty.replace fun t => if t == u then some x else none
         mkForallFVars #[x] (← match bound with | some (k, _) => mkArrow (le x k) ty | none => pure ty)
       let m ← mkFreshExprSyntheticOpaqueMVar new
-      g.assign (match bound with | some (k, h) => mkApp2 m u (mkExpectedPropHint h (le u k)) | none => mkApp m u)
+      g.assign (match bound with | some (_, h) => mkApp2 m u h | none => mkApp m u)
       return (← m.mvarId!.introNP (if bound.isSome then 2 else 1)).2
   -- the facts of the path have done their work
   let left ← g.withContext do return (collectFVars {} (← instantiateMVars (← g.getType))).fvarSet
