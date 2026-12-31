@@ -360,6 +360,12 @@ initialize askedCell : IO.Ref (Std.HashMap Nat Nat) ← IO.mkRef {}
 /-- The run with summaries was started for a counter in memory. -/
 initialize cellRun : IO.Ref Bool ← IO.mkRef false
 
+/-- The runs go without counters in memory: what they do is what they did before there was this shape. -/
+initialize cellOff : IO.Ref Bool ← IO.mkRef false
+
+/-- A run with summaries has used one of a counter in memory. -/
+initialize cellUsed : IO.Ref Bool ← IO.mkRef false
+
 /-- Whether a bound of a plan is at most `unrollLimit`. -/
 def fewRounds (invs : Array Expr) : X Bool := do
   for v in invs do
@@ -380,6 +386,7 @@ def unrolled (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
 
 /-- `startLoop`, and only where it finds no plan for good, a counter in memory. -/
 def startAny (g : MVarId) (w : WPv) (h : Nat) : X Head := do
+  if ← cellOff.get then return ← startLoop g w h
   let marked := return (← get).unroll.any (·.1 == h) || (← get).hopeless.contains h
   let before : Bool ← marked
   if !before then if ← unrolled g w h then return .none
@@ -387,16 +394,18 @@ def startAny (g : MVarId) (w : WPv) (h : Nat) : X Head := do
   unless r matches .none do return r
   if before || !(← marked) then return .none
   let some g ← startCell g w h | return .none
+  cellUsed.set true
   return .summary g
 
 /-- `closeLoop`, for the shape that the loop was summarised with. -/
 def closeAny (g : MVarId) (w : WPv) (ih : LocalDecl) : X Unit :=
   if ih.userName.eraseMacroScopes == `againCell then closeCell g w ih else closeLoop g w ih
 
-/-- `summaryDue`, or the same for a counter in memory, once: if the run with summaries that it asks for fails, unrolling goes on without it. -/
+/-- `summaryDue`, or the same for a counter in memory. If the run with summaries that it asks for fails, `a64Run` starts again without this shape. -/
 def summaryDueAny (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   let b? := (← get).due
   if ← summaryDue g w h then return true
+  if ← cellOff.get then return false
   let some b := b? | return false
   if ← cellRun.get then return false
   let some (last, len) ← lastBranch? h | return false
@@ -410,6 +419,7 @@ def summaryDueAny (g : MVarId) (w : WPv) (h : Nat) : X Bool := g.withContext do
   loopStat.modify fun s => { s with trials := s.trials + 1 }
   let some p ← planCell w h last len | return false
   if ← fewRounds p.invs then return false
+  if ← cellOff.get then return false  -- a thread of a run that was given up in the meantime
   cellRun.set true
   return true
 

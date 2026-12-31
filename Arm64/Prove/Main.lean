@@ -705,7 +705,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater; askedCell.set {}; cellRun.set false
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater; askedCell.set {}; cellRun.set false; cellOff.set false; cellUsed.set false
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -2052,18 +2052,22 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         ((Chain.add c (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants).run cx).run' {}
         return r
       catch ex => cx.failed.modify (·.or (some ex)); throw ex
+    let failed ← IO.mkRef cx.failed
     -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
     let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
       a64Log fun _ => return s!"{note}, since: {← ex.toMessageData.toString}"
-      cx.failed.modify (·.or (some ex))
+      (← failed.get).modify (·.or (some ex))
       withSummaries.set s.summ
+      -- summaries of the run that failed are not in the proof
+      loopStat.modify fun s => { s with used := [] }
       saved.restore
-      run (← unsafe mkCx imgE) s
+      let cx ← unsafe mkCx imgE
+      failed.set cx.failed
+      run cx s
     -- the run as it was before the rule for later loops (`LoopLater.lean`)
     let unrollAll := restart "without loop summaries and without the rule for later loops"
-    if mode == .summaries then withSummaries.set true
-    let (_, st) ← if mode == .summaries then run cx { summ := true } else
-     try ((runAll finish g).run cx).run {} catch ex => do
+    -- what follows a first run that failed with `ex`
+    let next (ex : Exception) : TacticM (Unit × ES) := do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
       let summaries (ex : Exception) : TacticM (Unit × ES) := do
@@ -2082,16 +2086,30 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         else next ex
       else
         try summaries ex catch ex => do
-          -- Only the rule for later loops or for a counter in memory asked for summaries, and they did not work: unroll as before that rule.
-          unless (← laterFired.get) || (← cellRun.get) do throw ex
+          -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
+          unless ← laterFired.get do throw ex
           unrollAll ex { noLater := true }
+    -- Everything that comes before may have used a counter in memory (`LoopCell.lean`). If it did and failed, the goal may be one that only
+    -- known counts settle: then all runs that there were before that shape follow, without it.
+    let without (ex : Exception) : TacticM (Unit × ES) := do
+      unless (← cellRun.get) || (← cellUsed.get) do throw ex
+      cellOff.set true
+      asked.set {}; resetLater
+      let s : ES := { summ := mode == .summaries }
+      try restart "without counters in memory" ex s catch ex =>
+        if s.summ then throw ex else next ex
+    let (_, st) ← if mode == .summaries then do
+        withSummaries.set true
+        try run cx { summ := true } catch ex => without ex
+      else
+        try ((runAll finish g).run cx).run {} catch ex => do try next ex catch ex => without ex
     -- from here on everything is in the environment that the kernel has checked
     if let some c ← chain.get then
       match ← IO.wait (← c.atomically get) with
       | .ok env => setEnv env
       | .error e => throw e
     let ls ← loopStat.get
-    -- summaries of a run that failed are not in the proof, and a run that unrolls has none
+    -- a run that unrolls has none
     let used := if st.summ then ls.used.length else 0
     logInfo m!"loops: {used} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
     -- for a caller that wants to know how long the same run would take for another claim
