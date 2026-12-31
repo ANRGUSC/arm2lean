@@ -105,7 +105,14 @@ def omT {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] (stage : String) (ac
     sub(D, 'if let some r ← normal fs0 p then return some r', 'if let some r ← omT "normal" (normal fs0 p) then return some r')
     sub(D, 'if let some r ← core fs0 p then return some r', 'if let some r ← omT "core0" (core fs0 p) then return some r')
     sub(D, 'if let some r ← big fs0 p then return some r', 'if let some r ← omT "big2" (big fs0 p) then return some r')
-    sub(D, '    if let some r ← core fs p then return some r\n    if fields', '    if let some r ← omT "core1" (core fs p) then return some r\n    if fields')
+    sub(D, 'if fs.length != n0 then if let some r ← core fs p then return some r', 'if fs.length != n0 then if let some r ← omT "core1" (core fs p) then return some r')
+    sub(D, '    fs := (← iteFacts ps) ++ fs\n', '    let tI ← IO.monoMsNow\n    fs := (← iteFacts ps) ++ fs\n')
+    sub(D, '    -- two fields that do not overlap\n', '    omSay "iteops" tI false\n    let tF ← IO.monoMsNow\n    -- two fields that do not overlap\n')
+    sub(D, '    -- a rotated word that is small', '    omSay "fields" tF false\n    -- a rotated word that is small')
+    sub(D, 'let clz ← (← clzFacts raw).mapM (asNat ·)', 'let tC ← IO.monoMsNow\n    let clz ← (← clzFacts raw).mapM (asNat ·)')
+    sub(D, 'let quots ← quotFacts raw fun p => core fs0 p', 'omSay "clz" tC false\n    let tQ ← IO.monoMsNow\n    let quots ← quotFacts raw fun p => omT "quotcore" (core fs0 p)')
+    sub(D, 'let (inv, prods) ← inverseFacts raw', 'omSay "quot" tQ false\n    let tV ← IO.monoMsNow\n    let (inv, prods) ← inverseFacts raw')
+    sub(D, '    if fs.length == n0 && (ops.isEmpty || ops.size > 6) then return none', '    omSay "inv" tV false\n    if fs.length == n0 && (ops.isEmpty || ops.size > 6) then return none')
     sub(D, 'let h? ← match ← omegaProveIn p [] with', """let pp ← instantiateMVars p
   let mut hh : UInt64 := pp.hash
   for d in ← getLCtx do unless d.isImplementationDetail do hh := mixHash hh (← instantiateMVars d.type).hash
