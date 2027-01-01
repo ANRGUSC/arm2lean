@@ -32,7 +32,7 @@ index ef2d725..747fc77 100644
  structure Site where
    i : Instr
 diff --git a/Arm64/Prove/Main.lean b/Arm64/Prove/Main.lean
-index 2d5510b..2a09549 100644
+index 5ca3fd5..0ed64bf 100644
 --- a/Arm64/Prove/Main.lean
 +++ b/Arm64/Prove/Main.lean
 @@ -503,60 +503,6 @@ def lengthWords : MetaM (Array Expr) := do
@@ -121,7 +121,7 @@ index 2d5510b..2a09549 100644
      match (← get).envs with
      | some es => modify fun s => { s with envs := some (es ++ envs) }
      | none => for c in h.getUsedConstants do adopt envs c
-@@ -2049,9 +1993,6 @@ def a64Run (mode : RunMode) : TacticM Unit := do
+@@ -2079,9 +2023,6 @@ def a64Run (mode : RunMode) : TacticM Unit := do
      let saved ← Meta.saveState
      let anyData := ((← getLCtx).findFromUserName? `fD).isSome
      let again ← IO.mkRef (none : Option Nat)
@@ -131,7 +131,7 @@ index 2d5510b..2a09549 100644
      let failed ← IO.mkRef cx.failed
      -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
      let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
-@@ -2063,7 +2004,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
+@@ -2093,7 +2034,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
        saved.restore
        let cx ← unsafe mkCx imgE
        failed.set cx.failed
@@ -140,7 +140,7 @@ index 2d5510b..2a09549 100644
      -- the run as it was before the rule for later loops (`LoopLater.lean`)
      let unrollAll := restart "without loop summaries and without the rule for later loops"
      -- what follows a first run that failed with `ex`
-@@ -2100,9 +2041,9 @@ def a64Run (mode : RunMode) : TacticM Unit := do
+@@ -2130,9 +2071,9 @@ def a64Run (mode : RunMode) : TacticM Unit := do
          if s.summ then throw ex else next ex
      let (_, st) ← if mode == .summaries then do
          withSummaries.set true
