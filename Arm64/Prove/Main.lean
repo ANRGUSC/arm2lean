@@ -199,9 +199,16 @@ elab "a64_pre" : tactic => do
         foldedDefs.set (← defs.filterM fun n => isRecursive n)
         -- what `split` needs about the matches in these definitions: now, because a theorem of a path cannot hand it on
         for n in ← foldedDefs.get do
-          let some (.defnInfo d) := (← getEnv).find? n | continue
-          for c in d.value.getUsedConstants do
+          let mut todo := [n]; let mut seen : NameSet := {}
+          while !todo.isEmpty do
+            let c :: rest := todo | break
+            todo := rest
+            if seen.contains c then continue
+            seen := seen.insert c
             if (← getMatcherInfo? c).isSome then discard <| Match.getEquationsFor c
+            -- the body of the definition is in a constant of its own
+            else if n.isPrefixOf c then
+              if let some (.defnInfo d) := (← getEnv).find? c then todo := d.value.getUsedConstants.toList ++ todo
         logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
       catch ex => why.set (some (reason (← ex.toMessageData.toString)))
   -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
