@@ -46,6 +46,7 @@ def main():
         print('  path ends', sum(l.startswith('post goal') for l in lines), 'splits', sum(l.startswith('split on') for l in lines))
         for l in lines:
             if re.match(r'^(loop|records) \d+: no summary: [a-z ]+', l): print('  ', re.match(r'^((loop|records) \d+: no summary: [a-z ]+)', l).group(1))
+            if (m := re.match(r'^(loop|records) (\d+): no summary: at (\d+)#64: ([a-z ]+)', l)): print('   of', m.group(1), m.group(2), 'at', m.group(3), m.group(4), 'numbers in it', re.findall(r'(?<![A-Za-z#])\d+', l[m.end():])[:12], 'kinds', sorted(set(re.findall(r'<<<|>>>|&&&|extractLsb|setWidth|length|≤', l[m.end():]))))
             if re.match(r'^records \d+: strides', l): print('  ', l[:120])
         t0 = t = None; walks = []; ends = []; misfits = 0; fails = []
         for l in lines:
