@@ -72,14 +72,14 @@ partial def smallBound (v : Expr) (n : Nat) : MetaM (Option (Nat × Expr)) := do
   if k + 1 < 2 ^ (n / 2) then return some (k, mkExpectedPropHint h (le k)) else return none
 
 /-- Bytes put together. -/
-partial def ofBytes (e : Expr) : Bool :=
+partial def fromBytes (e : Expr) : Bool :=
   match appParts? e with
-  | some (_, 8, a, b) => (appParts? a |>.isNone |> fun last => if last then onlyMoved a else ofBytes a) && onlyMoved b
+  | some (_, 8, a, b) => (appParts? a |>.isNone |> fun last => if last then onlyMoved a else fromBytes a) && onlyMoved b
   | _ => false
 
 /-- A whole register that was put together from bytes of the input. It gets its name at once, before anything is computed with it: the contract reads the
 same bytes as a number, and from then on both speak of one word. -/
-def inputWord (e : Expr) : Bool := (appParts? e).any (fun (m, _, _, _) => m == 56) && ofBytes e
+def inputWord (e : Expr) : Bool := (appParts? e).any (fun (m, _, _, _) => m == 56) && fromBytes e
 
 /-- Name what was computed (`all`), or only words of the input, the smaller values first, so that a later one is written with the names of the
 earlier ones. A small bound that follows from the operations stays known: a name can be the index of a table. -/
