@@ -725,7 +725,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     if (← get).summ then
       let a? := wordLit? w.pc
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
-      if (← get).atHead then modify fun s => { s with atHead := false } else
+      if (← get).atHead then modify fun s => { s with atHead := false }
+      -- this loop has its claim: no trial runs for another summary, which would ask for the record number as a literal
+      else if !(← get).walkHead then
         if let some (ih, h, e) ← insideLoop? g then
           if a? == some h then return ← closeAny g w ih
           unless isIn h e do

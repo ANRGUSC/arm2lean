@@ -1535,6 +1535,15 @@ def natAdd (a b : Expr) : Expr := mkApp6 (mkConst ``HAdd.hAdd [0, 0, 0]) (mkCons
 def ltE (a b : Expr) : Expr := mkApp4 (mkConst ``LT.lt [0]) (mkConst ``Nat) (mkConst ``instLTNat) a b
 def wordNat (x : Expr) : Expr := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) x
 
+/-- Shifts of a word to the left by a literal as products. -/
+def asProducts (e : Expr) : Expr := e.replace fun t =>
+  if t.isAppOfArity ``HShiftLeft.hShiftLeft 6 then do
+    let k ← natLit? t.appArg!
+    let w ← natLit? (← if (t.getArg! 0).isAppOfArity ``BitVec 1 then some (t.getArg! 0).appArg! else none)
+    guard (k < 32)
+    return bMul w (litW w (2 ^ k)) t.appFn!.appArg!
+  else none
+
 /-- Which value of a sequence with `s` bytes each is at `off`, if the first is at `o`. -/
 def valueIndex (o off : Expr) (s : Nat) : Option Expr := do
   let a ← offWord? off; let b ← offWord? o
@@ -1601,7 +1610,7 @@ where
     for (t, j) in flds.zipIdx do
       let #[d, sz', v] := t.getAppArgs | throwError "field"
       unless sz' == sz do continue
-      let some i := valueIndex (match natLit? d with | some k => nAdd o k | none => natAdd o d) off s | continue
+      let some i := valueIndex (match natLit? d with | some k => nAdd o k | none => natAdd o d) (asProducts off) s | continue
       let some hn ← omegaProve (leE (nAdd (wordNat i) 1) n) | continue
       let some ho ← omegaProve (natEq off (natAdd (natAdd o (natMul s (wordNat i))) d)) | continue
       let hk := mkExpectedPropHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (← mkAppM ``getElem? #[F, mkNatLit j]) (← mkAppM ``Option.some #[t]))
