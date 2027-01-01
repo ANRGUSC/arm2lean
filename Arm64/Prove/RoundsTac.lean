@@ -177,6 +177,29 @@ theorem mask_done {w : Nat} {x : BitVec w} : (x &&& 0#w = 0#w) ↔ True := by si
 
 theorem nonzero {w : Nat} {x : BitVec w} (h : 1 ≤ x.toNat) : ¬ x = 0#w := by rintro rfl; simp at h
 
+/-- `p`, which says that up to eight bits of a word are all 0 (`x &&& m = 0`) or not, as a statement about these bits of its number. -/
+def bitByBit (p : Expr) : MetaM (Option Simp.Result) := do
+  let some (_, a, b) := (p.not?.getD p).eq? | return none
+  unless wordLit? b == some 0 do return none
+  let (``HAnd.hAnd, #[_, _, _, _, x, m]) := a.getAppFnArgs | return none
+  let some k := wordLit? m | return none
+  let some w ← Rounds.width? x | return none
+  let bits := (List.range w).filter fun i => (k >>> i) % 2 == 1
+  if bits.length > 8 then return none
+  -- the lowest bit first
+  let mut rest := k
+  let mut ts : SimpTheorems := {}
+  for i in bits do
+    let next := rest - 2 ^ i
+    let hi ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit i, mkNatLit w])
+    let hm ← decideK (← mkEq (litW w rest) (← mkAppM ``HOr.hOr #[litW w next, mkApp2 (mkConst ``BitVec.twoPow) (mkNatLit w) (mkNatLit i)]))
+    ts ← ts.add (.stx `h .missing) #[] (← mkAppM ``propext #[mkAppN (mkConst ``mask_bit) #[mkNatLit w, x, litW w rest, litW w next, mkNatLit i, hi, hm]])
+    rest := next
+  ts ← ts.add (.stx `h .missing) #[] (← mkAppM ``propext #[mkApp2 (mkConst ``mask_done) (mkNatLit w) x])
+  let c ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
+  let (r, _) ← simp p c
+  return if r.expr == p then none else some r
+
 /-- Facts that a few bits of a word are all 0, or not, as facts about these bits of its number: a contract asks for one bit at a time. -/
 def maskFacts : MetaM (Array (Expr × Expr)) := do
   let mut out := #[]
@@ -191,35 +214,13 @@ def maskFacts : MetaM (Array (Expr × Expr)) := do
         let some w ← Rounds.width? n.appArg! | continue
         fact := mkApp3 (mkConst ``nonzero) (mkNatLit w) n.appArg! fact
         ty := mkNot (← mkEq n.appArg! (litW w 0))
-    let some (_, a0, b) := (ty.not?.getD ty).eq? | continue
-    let mut a := a0
+    let some (_, a0, _) := (ty.not?.getD ty).eq? | continue
     -- the test may be of a name for the masked word
     if let some (x, v, h) := named.find? (·.1 == a0) then
       let f ← mkLambdaFVars #[x] ty
       fact ← mkEqMP (mkExpectedPropHint (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h)) (← mkEq ty (mkApp f v).headBeta)) fact
       ty := (mkApp f v).headBeta
-      a := v
-    unless wordLit? b == some 0 do continue
-    let (``HAnd.hAnd, #[_, _, _, _, x, m]) := a.getAppFnArgs | continue
-    let some k := wordLit? m | continue
-    let some w ← Rounds.width? x | continue
-    let bits := (List.range w).filter fun i => (k >>> i) % 2 == 1
-    if bits.length > 8 then continue
-    -- the lowest bit first
-    let mut rest := k
-    let mut steps := #[]
-    for i in bits do
-      let next := rest - 2 ^ i
-      let hi ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit i, mkNatLit w])
-      let hm ← decideK (← mkEq (litW w rest) (← mkAppM ``HOr.hOr #[litW w next, mkApp2 (mkConst ``BitVec.twoPow) (mkNatLit w) (mkNatLit i)]))
-      steps := steps.push (← mkAppM ``propext #[mkAppN (mkConst ``mask_bit) #[mkNatLit w, x, litW w rest, litW w next, mkNatLit i, hi, hm]])
-      rest := next
-    steps := steps.push (← mkAppM ``propext #[mkApp2 (mkConst ``mask_done) (mkNatLit w) x])
-    let mut ts : SimpTheorems := {}
-    for h in steps do ts ← ts.add (.stx `h .missing) #[] h
-    let c ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
-    let (r, _) ← simp ty c
-    if r.expr == ty then continue
+    let some r ← bitByBit ty | continue
     out := out.push (r.expr, ← mkEqMP (← r.getProof) fact)
   return out
 
@@ -291,6 +292,23 @@ def contractIds (w : WPv) (ownDefs : Name → MetaM (Array Name)) : MetaM (Array
   for x in v.value.getUsedConstants do for n in ← ownDefs x do unless defs.contains n do defs := defs.push n
   return defs.map fun n => mkIdent n
 
+/-- What the facts say about tests of a few bits that have a name already, as facts about these names: the next branch asks for them. -/
+def maskTests (g : MVarId) : X MVarId := g.withContext do
+  let mut g := g
+  for (x, v, h) in ← Rounds.names do
+    unless v.isAppOfArity ``HAnd.hAnd 6 && (wordLit? v.appArg!).isSome do continue
+    let some w ← Rounds.width? x | continue
+    let zero (y : Expr) : MetaM Expr := mkEq y (litW w 0)
+    let some r ← bitByBit (← zero v) | continue
+    let f ← withLocalDeclD `y (← inferType x) fun y => do mkLambdaFVars #[y] (← zero y)
+    let same ← mkEqTrans (mkExpectedPropHint (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h)) (← mkEq (← zero x) (← zero v))) (← r.getProof)
+    let fact? ← match (← (decideP r.expr).run #[]).1 with
+      | .yes e => pure (some (← zero x, ← mkOfEqTrue (← mkEqTrans same e)))
+      | .no e => pure (some (mkNot (← zero x), ← mkOfEqFalse (← mkEqTrans same e)))
+      | .open_ => pure none
+    if let some (p, pf) := fact? then g := (← (← g.assert `hbits p pf).intro1P).2
+  return g
+
 /-- The precondition, evaluated as far as the path has come. `none`: it is false, and the goal is proved. -/
 def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.withContext do
   let some d := (← getLCtx).findFromUserName? `hrounds | return g
@@ -303,7 +321,7 @@ def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.
   -- the last round that the premise speaks of: what is left is a fact like any other
   if !r.expr.isConstOf ``False && (r.expr.find? fun t => t.isConst && cx.later.contains t.constName!).isNone then
     let (_, g') ← (← g.assert `hlast r.expr (mkApp2 (mkConst ``Held.out) r.expr h)).intro1P
-    return some (← g'.tryClear d.fvarId)
+    return some (← maskTests (← g'.tryClear d.fvarId))
   if r.expr.isConstOf ``False then
     g.assign (← mkFalseElim (← g.getType) (mkApp2 (mkConst ``Held.out) r.expr h))
     return none
