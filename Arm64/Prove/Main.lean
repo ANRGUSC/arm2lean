@@ -197,6 +197,11 @@ elab "a64_pre" : tactic => do
       try
         evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
         foldedDefs.set (← defs.filterM fun n => isRecursive n)
+        -- what `split` needs about the matches in these definitions: now, because a theorem of a path cannot hand it on
+        for n in ← foldedDefs.get do
+          let some (.defnInfo d) := (← getEnv).find? n | continue
+          for c in d.value.getUsedConstants do
+            if (← getMatcherInfo? c).isSome then discard <| Match.getEquationsFor c
         logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
       catch ex => why.set (some (reason (← ex.toMessageData.toString)))
   -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
