@@ -16,4 +16,4 @@ uint32_t seats(uint32_t n, volatile uint8_t *balcony, volatile uint8_t *hall) {
 /* two loops in a row, each byte inverted on the stack and then widened, for five sizes */
 #define WIDEN(N) void widen##N(uint32_t *to, const uint8_t *from, uint32_t len) { volatile uint8_t mid[N]; \
   for (uint32_t i = 0; i < len; i++) mid[i] = (uint8_t)~from[i]; for (uint32_t i = 0; i < len; i++) to[i] = mid[i]; }
-WIDEN(16) WIDEN(20) WIDEN(24) WIDEN(28) WIDEN(32)
+WIDEN(16) WIDEN(20) WIDEN(24) WIDEN(28) WIDEN(32) WIDEN(48) WIDEN(64) WIDEN(76)
