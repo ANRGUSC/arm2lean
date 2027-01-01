@@ -32,7 +32,7 @@ index ef2d725..747fc77 100644
  structure Site where
    i : Instr
 diff --git a/Arm64/Prove/Main.lean b/Arm64/Prove/Main.lean
-index 5ca3fd5..0ed64bf 100644
+index d17e0d5..0ed64bf 100644
 --- a/Arm64/Prove/Main.lean
 +++ b/Arm64/Prove/Main.lean
 @@ -503,60 +503,6 @@ def lengthWords : MetaM (Array Expr) := do
@@ -96,14 +96,14 @@ index 5ca3fd5..0ed64bf 100644
  /-- Prove a goal as a theorem of its own. What was built on the way is given back to the memory, and the kernel starts with
  empty caches. -/
  def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
-@@ -577,7 +523,6 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
+@@ -576,7 +522,6 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
+   setEnv env
    -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
    modifyThe Core.State fun s => { s with snapshotTasks := tasks }
-   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
 -  if let some c := (← read).chain then c.add (← read).failed env h.getUsedConstants
+   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
    modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
    g.assign h
- 
 @@ -592,7 +537,7 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
    | _ => throwError "constant {n}"
  
