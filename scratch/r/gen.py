@@ -40,9 +40,11 @@ def candle(name, n, m, sub='7'):
     put(name, walk(name, 'Nat', f'(_g _a : Nat) (s : State) : State := (s + 2 ^ 32 - {sub}) % 2 ^ 32', '(_g _a : Nat) (s : State) : Bool := s < 40', n, m, '[x]', '[]', ('0', '0', 'x.toNat'), 'o.ret.toNat == f', '[50], []'), U('u32', 'u32'), X / 'elf/candle.elf')
 candle('candle60', 60, 60); candle('candle66', 66, 66); candle('candle80', 80, 80)
 candle('wrong_candle66', 66, 65); candle('wrong_candle80', 80, 79)
-def savings(name, mod, goal='goal.toNat'):
-    put(name, walk(name, 'Nat', f'(_g a : Nat) (s : State) : State := (s * 3 + a){mod}', '(g _a : Nat) (s : State) : Bool := s / 2 ^ 64 ≥ g', 3, 3, '[lo, hi, goal, add]', '[]', (goal, 'add.toNat', '(lo.toNat + 2 ^ 64 * hi.toNat)'), 'o.ret.toNat == f % 2 ^ 64', '[1, 1, 2, 5], []'), U('u64', 'u64', 'u64', 'u64', 'u64'), X / 'elf/savings.elf')
-savings('savings', ' % 2 ^ 128'); savings('wrong_savings', '')
+def savings(name, mod, goal='goal.toNat', N=3):
+    put(name, walk(name, 'Nat', f'(_g a : Nat) (s : State) : State := (s * 3 + a){mod}', '(g _a : Nat) (s : State) : Bool := s / 2 ^ 64 ≥ g', N, N, '[lo, hi, goal, add]', '[]', (goal, 'add.toNat', '(lo.toNat + 2 ^ 64 * hi.toNat)'), 'o.ret.toNat == f % 2 ^ 64', '[1, 1, 2, 5], []'), U('u64', 'u64', 'u64', 'u64', 'u64'), X / 'elf/savings.elf')
+savings('savings', ' % 2 ^ 128')
+for k in (1, 2, 4, 5): savings(f'savings{k}', ' % 2 ^ 128', N=k)
+savings('wrong_savings', '')
 def seats(name, odd='(s.1 - 3, (s.2.1 + 1) % 256, s.2.2)'):
     put(name, walk(name, 'Nat × Nat × Nat', f'(_g _a : Nat) (s : State) : State := if s.1 % 2 == 1 then {odd} else (s.1 / 2, s.2.1, (s.2.2 + 2) % 256)', '(_g _a : Nat) (s : State) : Bool := s.1 ≤ 9', 3, 3, '[n]', '[b, h]', ('0', '0', '(n.toNat, le b, le h)'),
         "o.ret.toNat == f.1 && b' == bytes 1 f.2.1 && h' == bytes 1 f.2.2", '[12], [[0], [0]]', "[b', h']", 'b.length == 1 && h.length == 1 && '), U('u32', 'r', 'r', 'u32'), X / 'elf/seats.elf')
@@ -73,3 +75,9 @@ for n in (8, 12, 16, 20, 24, 28):
     k = f'count{n}'
     u = t.replace('n.toNat ≤ 8', f'down 2 && n.toNat ≤ {n}').replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace('namespace count_byte', f'namespace {k}').replace('end count_byte', f'end {k}')
     put(k, u, json.loads((E / 'contracts/count_byte.json').read_text()), E / 'elf/count_byte.elf')
+
+# examples of the repository with a recursive clause that says nothing new: times without rounds are known
+for of in ('spread_bytes', 'tier_small', 'tier_staged', 'layer_weight', 'note_bytes', 'wipe_front', 'relay_bytes'):
+    k = f'rec_{of}'; u = (E / f'contracts/{of}.lean').read_text()
+    u = u.replace('def contract : Contract := ⟨pre, post⟩', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef preR (i : In) : Bool := down 2 && pre i\ndef contract : Contract := ⟨preR, post⟩').replace(f'namespace {of}', f'namespace {k}').replace(f'end {of}', f'end {k}')
+    assert 'preR, post' in u; put(k, u, json.loads((E / f'contracts/{of}.json').read_text()), E / f'elf/{of}.elf')
