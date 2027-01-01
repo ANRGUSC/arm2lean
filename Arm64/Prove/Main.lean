@@ -197,6 +197,18 @@ elab "a64_pre" : tactic => do
       try
         evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
         foldedDefs.set (← defs.filterM fun n => isRecursive n)
+        -- what `split` needs about the matches in these definitions: now, because a theorem of a path cannot hand it on
+        for n in ← foldedDefs.get do
+          let mut todo := [n]; let mut seen : NameSet := {}
+          while !todo.isEmpty do
+            let c :: rest := todo | break
+            todo := rest
+            if seen.contains c then continue
+            seen := seen.insert c
+            if (← getMatcherInfo? c).isSome then discard <| Match.getEquationsFor c
+            -- the body of the definition is in a constant of its own
+            else if n.isPrefixOf c then
+              if let some (.defnInfo d) := (← getEnv).find? c then todo := d.value.getUsedConstants.toList ++ todo
         logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
       catch ex => why.set (some (reason (← ex.toMessageData.toString)))
   -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
@@ -725,7 +737,9 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     if (← get).summ then
       let a? := wordLit? w.pc
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
-      if (← get).atHead then modify fun s => { s with atHead := false } else
+      if (← get).atHead then modify fun s => { s with atHead := false }
+      -- this loop has its claim: no trial runs for another summary, which would ask for the record number as a literal
+      else if !(← get).walkHead then
         if let some (ih, h, e) ← insideLoop? g then
           if a? == some h then return ← closeAny g w ih
           unless isIn h e do

@@ -29,11 +29,7 @@ def strideBound (P i : Expr) : MetaM (Option (Array Expr)) := do
   let some (_, a, b) := q.eq? | return none
   let some w ← widthOf? a | return none
   unless w == 64 do return none
-  -- a shift by a literal is a product
-  let times (e : Expr) : Expr := e.replace fun t =>
-    if t.isAppOfArity ``HShiftLeft.hShiftLeft 6 then (natLit? t.appArg!).bind fun k => if k < 32 then some (bMul w (litW w (2 ^ k)) t.appFn!.appArg!) else none
-    else none
-  let (l, s) := (parseLin (bSub w (times a) (times b))).run {}
+  let (l, s) := (parseLin (bSub w (asProducts a) (asProducts b))).run {}
   let p := polyOf l s.atoms.size w
   let some k := s.atoms.findIdx? (· == i) | return none
   unless s.atoms.zipIdx.all fun (a, j) => j == k || !a.containsFVar i.fvarId! do return none

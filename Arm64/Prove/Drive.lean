@@ -1535,6 +1535,15 @@ def natAdd (a b : Expr) : Expr := mkApp6 (mkConst ``HAdd.hAdd [0, 0, 0]) (mkCons
 def ltE (a b : Expr) : Expr := mkApp4 (mkConst ``LT.lt [0]) (mkConst ``Nat) (mkConst ``instLTNat) a b
 def wordNat (x : Expr) : Expr := mkApp2 (mkConst ``BitVec.toNat) (mkNatLit 64) x
 
+/-- Shifts of a word to the left by a literal as products. -/
+def asProducts (e : Expr) : Expr := e.replace fun t =>
+  if t.isAppOfArity ``HShiftLeft.hShiftLeft 6 then do
+    let k ← natLit? t.appArg!
+    let w ← natLit? (← if (t.getArg! 0).isAppOfArity ``BitVec 1 then some (t.getArg! 0).appArg! else none)
+    guard (k < 32)
+    return bMul w (litW w (2 ^ k)) t.appFn!.appArg!
+  else none
+
 /-- Which value of a sequence with `s` bytes each is at `off`, if the first is at `o`. -/
 def valueIndex (o off : Expr) (s : Nat) : Option Expr := do
   let a ← offWord? off; let b ← offWord? o
@@ -1542,6 +1551,51 @@ def valueIndex (o off : Expr) (s : Nat) : Option Expr := do
   let p := polyOf l st.atoms.size
   guard (s > 0 && p.all (· % s == 0))
   return buildLin st.atoms (p.map (· / s))
+
+/-- Elements `l.getD i 0` in a term whose index is not a literal. -/
+partial def openElems (e : Expr) (acc : Array Expr := #[]) : Array Expr :=
+  if !e.hasFVar then acc else
+  match e with
+  | .app f a =>
+    let acc := openElems a (openElems f acc)
+    if e.isAppOfArity ``List.getD 4 && !e.hasLooseBVars && (natLit? (e.getArg! 2)).isNone && !acc.contains e then acc.push e else acc
+  | .lam _ t b _ | .forallE _ t b _ => openElems b (openElems t acc)
+  | .mdata _ b | .proj _ _ b => openElems b acc
+  | _ => acc
+
+/-- The code computes the place of a byte in words, a recursive definition of the contract with numbers. In `e` each index that is the same
+number as one in the facts about such definitions is written as it stands there. With the proof of `e = e'`. -/
+def asContract (e : Expr) : Y (Option (Expr × Expr)) := do
+  let defs ← foldedDefs.get
+  if defs.isEmpty then return none
+  let todo := openElems e
+  if todo.isEmpty then return none
+  let mut known := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let t ← instantiateMVars d.type
+    if t.isAppOf ``Below || t.isAppOf ``Again then continue
+    unless (t.find? fun x => x.isConst && defs.contains x.constName!).isSome do continue
+    known := openElems t known
+  let mut e := e
+  let mut pf? := none
+  for x in todo do
+    if known.contains x then continue
+    let i := x.getArg! 2
+    for y in known do
+      unless y.getArg! 1 == x.getArg! 1 do continue
+      let j := y.getArg! 2
+      let some h ← omegaProve (natEq i j) | continue
+      let f ← withLocalDeclD `i (mkConst ``Nat) fun v => do
+        let x' := mkAppN x.getAppFn (x.getAppArgs.set! 2 v)
+        mkLambdaFVars #[v] (e.replace fun t => if t == x then some x' else none)
+      let h ← mkCongrArg f h
+      let e' := (f.beta #[j])
+      let h ← mkExpectedTypeHint h (← mkEq e e')
+      pf? := some (← match pf? with | some p => mkEqTrans p h | none => pure h)
+      e := e'
+      break
+  return pf?.map (e, ·)
 
 /-- Value of a load at an offset that is not a literal, or from contents that a loop has filled. -/
 partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
@@ -1580,9 +1634,22 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
     if let some b := natLit? off then
       if let some v ← loadAt sz b m then return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
     let v := mkApp3 (mkConst ``rdf) f sz off
-    return (v, ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v))
+    let pr ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v)
+    -- the same for a region that the code reads itself
+    unless (← foldedDefs.get).isEmpty || (natLit? off).isSome do
+      if let .lam _ _ b _ := f then
+        if b.isAppOfArity ``List.getD 4 && b.getArg! 2 == .bvar 0 then
+          if let some (x, h) ← asContract (f.beta #[off]) then
+            let off' := x.getArg! 2
+            let h ← mkCongrArg (← withLocalDeclD `o (mkConst ``Nat) fun o => mkLambdaFVars #[o] (mkApp3 (mkConst ``rdf) f sz o)) (← indexProof off off')
+            let v' := mkApp3 (mkConst ``rdf) f sz off'
+            return (v', ← mkEqTrans pr (← mkExpectedTypeHint h (← mkEq v v')))
+    return (v, pr)
   | _ => throwError "memory {m}"
 where
+  indexProof (i j : Expr) : Y Expr := do
+    let some h ← omegaProve (natEq i j) | throwError "index"
+    return h
   /-- From `recs o s n F f0`: outside the records, or a field of one of them. -/
   recorded (o sE n F f0 : Expr) : Y (Expr × Expr) := do
     let some k := byteAt.szOf sz | throwError "size"
@@ -1601,7 +1668,7 @@ where
     for (t, j) in flds.zipIdx do
       let #[d, sz', v] := t.getAppArgs | throwError "field"
       unless sz' == sz do continue
-      let some i := valueIndex (match natLit? d with | some k => nAdd o k | none => natAdd o d) off s | continue
+      let some i := valueIndex (match natLit? d with | some k => nAdd o k | none => natAdd o d) (asProducts off) s | continue
       let some hn ← omegaProve (leE (nAdd (wordNat i) 1) n) | continue
       let some ho ← omegaProve (natEq off (natAdd (natAdd o (natMul s (wordNat i))) d)) | continue
       let hk := mkExpectedPropHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (← mkAppM ``getElem? #[F, mkNatLit j]) (← mkAppM ``Option.some #[t]))
@@ -1609,7 +1676,9 @@ where
       let hs := mkExpectedPropHint boolRfl (← mkEq (mkApp2 (mkConst ``Nat.ble) (nAdd d k) sE) (mkConst ``true))
       let val := mkApp2 (mkConst ``Size.trunc) sz (mkApp v i).headBeta
       let pr := mkAppN (mkConst ``recs_load) #[o, sE, n, off, mkNatLit j, i, F, f0, t, hk, hf, hs, ho, hn]
-      return (val, ← mkExpectedTypeHint pr (← mkEq lhs val))
+      let pr ← mkExpectedTypeHint pr (← mkEq lhs val)
+      if let some (val', h) ← asContract val then return (val', ← mkEqTrans pr h)
+      return (val, pr)
     want (.vars (← smallVars off)) m!"load from records at an unknown place {off}"
   /-- From `fill o n g f0`: before or after the filled part, one of its values, or a byte on either side. -/
   filled (o n g f0 : Expr) : Y (Expr × Expr) := do
