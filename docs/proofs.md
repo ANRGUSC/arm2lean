@@ -186,10 +186,11 @@ python3 examples/functions/run.py                    # all 44 example functions
    Before each branch the premise is evaluated as far as the facts go. When it speaks of no later round any more, it is a fact like any other and says how the last test ends, or it is `False`.
    At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only. A test of up to eight bits by a mask and a contract that asks for these bits one at a time are
    read as the same facts. `Rounds.lean` knows nothing of the machine.
-   This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. Such a function
-   is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, for 90 s or up to 5000 MB. If this fails too and the first one was cut off, it is tried like every other again, in the
-   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have
-   no such limit and run as before. Examples: `tile_square`, `scarf_rows`, `pond_days`, `ball_drop`, `echo_count` (by rounds), `ctl_peel`, `ctl_coins`, `first_used`, `halvings`,
+   This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. `tools/prove` first tries such a
+   function like every other, but that process ends after 40 s, at 3000 MB, or as soon as the proof fails (`a64.limit`). If there is no proof then, the run by rounds follows in a process of its own, for 90 s (`prove_contract_rounds`).
+   If that gives none and the first try was ended by its limit, the function is tried like every other again, in the time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). Separate
+   processes, because Lean's linear arithmetic never looks at an interrupt and a stopped run would keep its memory. The messages say which way it went, and the row has the seconds of the run by rounds as `rounds_seconds`. All
+   other functions have no such limit and run as before. Without `tools/prove`, the tactic `prove_contract` has no limit and doesn't try rounds. Examples: `tile_square`, `scarf_rows`, `pond_days`, `ball_drop`, `echo_count` (by rounds), `ctl_peel`, `ctl_coins`, `first_used`, `halvings`,
    `low_ones` (same kind, proved without).
 
 
@@ -248,7 +249,7 @@ inputs written by hand; like the contracts it is not in this repository.
   keeps as one number is not split into two words. A condition is decided by the facts about the names in it and, if that is not enough, by what these names stand for, one step back and no further.
   A round with branches of its own multiplies the paths, unless the compiler made them `csel`.
   At most 64 rounds. What the order costs a function with a recursive precondition and a loop: if rounds don't prove it and it needs more than 40 s without them, up to 130 s are gone
-  before that proof starts again, so one of more than about 155 s is lost. A cut run gives most of its memory back, not all: in one trace the second try started at 2.1 GB instead of 1.5 GB.
+  before that proof starts again, so one of more than about 155 s is lost.
   If the image has writable data, the claim for any start data and the claim with the start data each take these steps, and what is put off to a last attempt gets what is left.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
