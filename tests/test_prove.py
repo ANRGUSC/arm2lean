@@ -503,6 +503,7 @@ def tryChain (paths : List (Name × Expr × Expr)) (early : Bool) (goal last : E
     let env ← getEnv
     let left := paths.any fun (n, _) => (env.checked.get.find? n).isSome
     pure s!"refused, next {next}, left {left}"
+  saved.restore
   logInfo m!"{said}"
 run_meta tryChain [(`one, mkConst ``True, mkConst ``True.intro), (`two, mkConst ``True, mkConst `one)] false (mkConst ``True) (mkConst `two)
 run_meta tryChain [(`a1, mkConst ``False, mkConst ``True.intro)] false (mkConst ``False) (mkConst `a1)
