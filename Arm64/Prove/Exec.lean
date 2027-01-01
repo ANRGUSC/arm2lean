@@ -2,6 +2,7 @@ import Arm64.Prove.Wire
 import Arm64.Prove.Start
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Sync.Mutex
 /-!
 The symbolic executor: a tactic that applies the rule of each instruction, keeps values in normal
 form, decides conditions with the facts in the context and splits the goal where it can't.
@@ -24,6 +25,10 @@ deriving instance ToExpr for Un
 deriving instance ToExpr for Flags
 deriving instance ToExpr for Instr
 
+/-- The kernel's work of a run, one theorem after another in a task beside the search: an environment that holds the theorems of all paths
+that are done (`Chain.add` in `Main.lean`). -/
+abbrev Chain := Std.Mutex (Task (Except Exception Environment))
+
 structure Cx where
   image : Image
   imgE : Expr
@@ -32,6 +37,9 @@ structure Cx where
   maxSteps : Nat := 200000
   /-- the first error of a path, so that the others stop -/
   failed : IO.Ref (Option Exception)
+  /-- in a run with loop summaries: the kernel checks a path as soon as it is done. A run without summaries may still be given up, and
+  then its theorems would have been checked for nothing. -/
+  chain : Option Chain := none
 
 structure Site where
   i : Instr

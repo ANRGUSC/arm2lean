@@ -121,6 +121,10 @@ python3 examples/functions/run.py                    # all 44 example functions
    and this rule had asked for one, a third run unrolls as before this rule, in the time that is left (`spread_bytes`, whose second loop stores words). All tries are inside the same time limit. The last message of the proof counts the summaries of the
    run that gave the proof (0 if it unrolled) and the trial runs of all its runs. In
    the run with summaries, long proofs by linear arithmetic become lemmas of their own: the kernel can take forever to compare two copies of one.
+   There the kernel also works beside the search: each finished path goes at once to a task that checks its theorems one after another (`Chain` in
+   `Main.lean`), before new paths start, and the theorems of one path share their equal parts. The run ends in the environment that this task has built. A
+   proof that the kernel refuses is a failure of this run, and what comes after a failed run follows. A run without summaries keeps the kernel's work to the
+   end, because it may be given up.
 
 11. `Blocks.lean` and the block rule in `TruthTac.lean` (`blockVals`): a value read from a constant table at an index of many bits, with or
    without a first table (`leaf[root[x >> 6] * 80 + (x & 63)]`, or one table of 16384 entries at a 14-bit index). The truth table of such a value is

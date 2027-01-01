@@ -478,6 +478,44 @@ end veil
                 self.assertEqual(row['label'], 'unconditional', out)
                 self.assertRegex(out, rf'loops: {used} summaries')
 
+    def test_kernel_beside_the_search(self):
+        """In a run with loop summaries the paths are proved without the kernel, and `withChain` has it check them in another environment. It takes a
+        proof with the theorems that this needs. A wrong proof is an error of the run, also where only a theorem that is needed has one, or one of a path that
+        is not the last. The caller can then try something else, and what was refused is not in the environment."""
+        text = """import Arm64.Prove
+open Lean Meta Arm64.Prove
+def path (chain : Chain) (failed : IO.Ref (Option Exception)) (n : Name) (ty v : Expr) (early : Bool) : MetaM Unit := do
+  addDecl (.thmDecl { name := n, levelParams := [], type := ty, value := v })
+  if early then chain.add failed (← getEnv) #[n]
+def tryChain (paths : List (Name × Expr × Expr)) (early : Bool) (goal last : Expr) : MetaM Unit := do
+  let saved ← Meta.saveState
+  let attempt (paths : List (Name × Expr × Expr)) (goal last : Expr) : MetaM Bool := do
+    let g ← mkFreshExprSyntheticOpaqueMVar goal
+    let failed ← IO.mkRef none
+    withChain failed g.mvarId! fun chain => do
+      for (n, ty, v) in paths do path chain failed n ty v early
+      g.mvarId!.assign last
+    let env ← getEnv
+    return paths.all fun (n, _) => (env.checked.get.find? n).isSome
+  let said ← try pure s!"checked {← attempt paths goal last}" catch _ => do
+    saved.restore
+    let next ← attempt [(`later, mkConst ``True, mkConst ``True.intro)] (mkConst ``True) (mkConst `later)
+    let env ← getEnv
+    let left := paths.any fun (n, _) => (env.checked.get.find? n).isSome
+    pure s!"refused, next {next}, left {left}"
+  saved.restore
+  logInfo m!"{said}"
+run_meta tryChain [(`one, mkConst ``True, mkConst ``True.intro), (`two, mkConst ``True, mkConst `one)] false (mkConst ``True) (mkConst `two)
+run_meta tryChain [(`a1, mkConst ``False, mkConst ``True.intro)] false (mkConst ``False) (mkConst `a1)
+run_meta tryChain [(`b1, mkConst ``False, mkConst ``True.intro), (`b2, mkConst ``False, mkConst `b1)] false (mkConst ``False) (mkConst `b2)
+run_meta tryChain [(`c1, mkConst ``False, mkConst ``True.intro), (`c2, mkConst ``True, mkConst ``True.intro)] true (mkConst ``True) (mkConst `c2)
+"""
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / 'c.lean'
+            f.write_text(text)
+            out, _, _, why = core.lean([f], [core.LIB], 120)
+        self.assertEqual((out.strip().split('\n'), why), (['checked true'] + 3 * ['refused, next true, left false'], None))
+
     def test_goals_that_only_known_counts_settle(self):
         """The loop has a summary with its counter in memory, but the goal after it needs the count as a number. All that the prover did before there
         was this shape follows: unrolling for any start data where a start byte was read (`pump_season`), and the summary of the long loop with
