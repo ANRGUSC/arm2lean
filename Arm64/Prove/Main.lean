@@ -149,8 +149,8 @@ elab "a64_facts" : tactic => do
   | some g => replaceMainGoal [g]
   | none => replaceMainGoal []
 
-/-- Unfold the precondition into facts. -/
-elab "a64_pre" : tactic => do
+/-- Unfold the precondition into facts. `folded`: recursive definitions stay as they are, for a run that evaluates them round by round. -/
+def a64Pre (folded : Bool) : TacticM Unit := do
   let g ← getMainGoal
   let hpre := mkIdent `hpre
   let c ← g.withContext do
@@ -165,7 +165,8 @@ elab "a64_pre" : tactic => do
   let v ← getConstInfoDefn c
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
-  let ids := (#[c] ++ defs).map fun n => mkIdent n
+  let later ← if folded then recursive defs else pure #[]
+  let ids := (#[c] ++ defs.filter (!later.contains ·)).map fun n => mkIdent n
   evalTactic (← `(tactic| (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
   -- a pattern on the bytes of a region
   for _ in [0:4] do
@@ -200,6 +201,8 @@ elab "a64_pre" : tactic => do
         let hS ← g.withContext <| Lean.Elab.Term.exprToSyntax (mkFVar x)
         evalTactic (← `(tactic| try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $(⟨hS⟩):term))
       if !(← getGoals).isEmpty then evalTactic (← `(tactic| a64_facts))
+
+elab "a64_pre" : tactic => a64Pre false
 
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
   fun e => h ⟨e ▸ hA, e⟩
@@ -2099,7 +2102,7 @@ def roundsRun : TacticM Unit := do
   resetRun
   byRounds.set true
   evalTactic (← `(tactic| have $(mkIdent `hrounds) := Held.mk $(mkIdent `hpre)))
-  evalTactic (← `(tactic| a64_pre))
+  a64Pre true
   let g ← getMainGoal
   -- what is known about the input beside the premise: not the parts of it that go through rounds
   let g ← g.withContext do
@@ -2108,7 +2111,8 @@ def roundsRun : TacticM Unit := do
       if d.isImplementationDetail || !(← isProp d.type) then continue
       let ty ← instantiateMVars d.type
       if ty.isAppOf ``Held || ty.isAppOf ``Env.Ok then continue
-      if ty.sizeWithoutSharing > 100 || (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
+      let later := !(← recursive ty.getUsedConstants).isEmpty
+      if later || ty.sizeWithoutSharing > 100 || (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
     return g
   replaceMainGoal [g]
   a64Run .rounds
