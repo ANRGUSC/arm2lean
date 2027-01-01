@@ -1,0 +1,15 @@
+#include <stdint.h>
+/* reviewer's own attack functions, not for merging */
+/* a candle that is 7 mm shorter each hour, until under 40 mm */
+uint32_t candle(uint32_t mm) { while (mm >= 40) { mm -= 7; __asm__ volatile("" : "+r"(mm)); } return mm; }
+/* a sum of two words that triples until its upper word reaches a goal */
+uint64_t savings(uint64_t lo, uint64_t hi, uint64_t goal, uint64_t add) {
+  unsigned __int128 v = (unsigned __int128)hi << 64 | lo;
+  while ((uint64_t)(v >> 64) < goal) v = v * 3 + add;
+  return (uint64_t)v;
+}
+/* seats: an odd group gives three to the balcony, an even one is halved and the hall is marked; each side writes elsewhere */
+uint32_t seats(uint32_t n, volatile uint8_t *balcony, volatile uint8_t *hall) {
+  while (n > 9) { if (n & 1) { *balcony = *balcony + 1; n -= 3; } else { *hall = *hall + 2; n >>= 1; } }
+  return n;
+}
