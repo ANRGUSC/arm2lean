@@ -17,6 +17,9 @@ C = {'awning': (A, aw % '0x2e', 'proved'), 'awning_bad': (A, aw % '0x2f', 'refus
 # n < m, else n <= m is the same as n = m: that one is correct in other words; the wrong one swaps the remarks
 C['border_same'] = C.pop('border_bad')
 C['border_bad'] = (B, (bo % '==').replace('then 7 else 8', 'then 8 else 7'), 'refused')
+# wrong at one rare input only, so that no search finds it and the prover itself has to refuse
+C['awning_rare'] = (A, '[n, m], _, _ => o.ret.toNat == (if m.toNat > 2 then 90 else if m.toNat == 2 then 41 else if n.toNat == 613 then 5 else m.toNat + 17)', 'refused')
+C['turnstile_rare'] = (T, '[p, s], _, _ => o.ret.toNat == p.toNat * (if s.toNat == 0 then 3 else if s.toNat == 1 then 7 else 12) + (if p.toNat == 77123 then 1 else 0)', 'refused')
 for n, ((e, ps, pre, w), post, want) in C.items():
     sc, rg = json.loads('[' + w + ']')
     (X / f'{n}.json').write_text(json.dumps({'params': [K[p] for p in ps.split()], 'returns': 'u32'}))
@@ -34,9 +37,6 @@ def contract : Contract := ⟨pre, post⟩
 theorem witness : ∃ i, contract.pre i = true := ⟨⟨{w}⟩, by decide⟩
 end {n}
 ''')
-# wrong at one rare input only, so that no search finds it and the prover itself has to refuse
-C['awning_rare'] = (A, '[n, m], _, _ => o.ret.toNat == (if m.toNat > 2 then 90 else if m.toNat == 2 then 41 else if n.toNat == 613 then 5 else m.toNat + 17)', 'refused')
-C['turnstile_rare'] = (T, '[p, s], _, _ => o.ret.toNat == p.toNat * (if s.toNat == 0 then 3 else if s.toNat == 1 then 7 else 12) + (if p.toNat == 77123 then 1 else 0)', 'refused')
 old = [l for l in (X / 'old.txt').read_text().split('\n') if l]
 (R / 'scratch/cases.txt').write_text(''.join(f'{n} {c[0][0]} {c[2]}\n' for n, c in C.items()) + '\n'.join(old) + '\n')
 o = X / 'own.o'
