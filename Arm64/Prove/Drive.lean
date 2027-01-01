@@ -1637,6 +1637,8 @@ partial def symLoad (m sz off : Expr) : Y (Expr × Expr) := do
     let pr ← mkExpectedTypeHint (← mkEqRefl v) (← mkEq lhs v)
     -- the same for a region that the code reads itself
     unless (← foldedDefs.get).isEmpty || (natLit? off).isSome do
+      -- which link is read decides which record is next
+      if !(← getThe ES).probing then if let some p := findIte off then want (.cond p) m!"load at one of two places {off}"
       if let .lam _ _ b _ := f then
         if b.isAppOfArity ``List.getD 4 && b.getArg! 2 == .bvar 0 then
           if let some (x, h) ← asContract (f.beta #[off]) then
