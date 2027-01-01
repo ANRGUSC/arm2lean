@@ -512,15 +512,15 @@ end veil
                              text or (EX / f'contracts/{name}.lean').read_text(), f'{name}.contract')
 
     def by_rounds(self, name, text, options='', tactic='prove_contract_rounds'):
-        """The theorem of an example, but proved with this tactic and these options: whether Lean accepts it, and its messages."""
+        """The theorem of an example, but proved with this tactic and these options: whether Lean accepts it, its messages, and seconds."""
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t)
             (t / 'c.lean').write_text(text)
             core.prepare(t, EX / f'elf/{name}.elf', json.loads((EX / f'contracts/{name}.json').read_text()), t / 'c.lean', 'Proof.Image', 'Proof.Contract')
             thm = core.theorem('Proof.Image', 'Proof.Contract', f'{name}.contract', tactic=tactic).replace('set_option maxHeartbeats', options + 'set_option maxHeartbeats')
-            out, _, _, why = core.compile_module(t, 'Proof.Image_meets', thm, 200)
+            out, seconds, _, why = core.compile_module(t, 'Proof.Image_meets', thm, 200)
             self.assertIn(why, (None, 'error'), out)
-            return why is None, out
+            return why is None, out, seconds
 
     def recursive(self, name, at, into='pre'):
         """The contract of an example with a recursive definition that says nothing new, in front of `at`."""
@@ -547,10 +547,27 @@ end veil
             row, out = self.example('clamp_u32', self.recursive('clamp_u32', 'lo.toNat ≤ hi.toNat'))
             self.assertEqual((row['label'], self.LIMIT in out), ('unconditional', False), out)
 
+    def test_rounds_alone(self):
+        """The independent examples, by rounds alone: a branch in the round that became `csel`, bit operations and a test by a mask, a counter in
+        memory, a sign test after an addition that sets the flags, and a result that counts the rounds."""
+        for name in ('tile_square', 'scarf_rows', 'pond_days', 'ball_drop', 'echo_count'):
+            with self.subTest(name=name):
+                ok, out, _ = self.by_rounds(name, (EX / f'contracts/{name}.lean').read_text())
+                self.assertTrue(ok, out)
+                self.assertNotIn('sorryAx', out)
+
+    def test_limit_before_rounds(self):
+        """The proof without rounds stops at its limit, also where it is deep in the unfolded contract of `tile_square` (ten rounds with two cases
+        each): that once took 110 seconds instead of 40. Here it has five, and the whole proof stays far below that."""
+        ok, out, seconds = self.by_rounds('tile_square', (EX / 'contracts/tile_square.lean').read_text(), 'set_option a64.beforeRounds 5 in\n', 'prove_contract')
+        self.assertTrue(ok, out)
+        self.assertIn(self.LIMIT + ' and was cut off', out)
+        self.assertLess(seconds, 90)
+
     def test_rounds_give_way(self):
         """Of this kind, but the time without rounds is too short, and rounds do not prove it: then the proof without rounds runs again, without that
         limit, and proves it. `relay_bytes` needs its loop summaries; three seconds are not enough for them, and rounds have five."""
-        ok, out = self.by_rounds('relay_bytes', self.recursive('relay_bytes', 'decide (len.toNat ≤ 48)'), 'set_option a64.beforeRounds 3 in\nset_option a64.rounds 5 in\n', 'prove_contract')
+        ok, out, _ = self.by_rounds('relay_bytes', self.recursive('relay_bytes', 'decide (len.toNat ≤ 48)'), 'set_option a64.beforeRounds 3 in\nset_option a64.rounds 5 in\n', 'prove_contract')
         self.assertTrue(ok, out)
         self.assertIn('and was cut off, the run by rounds failed, and the proof without rounds was started again', out)
 
@@ -566,7 +583,7 @@ end veil
             with self.subTest(what, name=name):
                 wrong = text.replace(old, new)
                 self.assertNotEqual(wrong, text)
-                ok, out = self.by_rounds(name, wrong)
+                ok, out, _ = self.by_rounds(name, wrong)
                 self.assertEqual((ok, 'error:' in out), (False, True), out)
 
     def test_tables_at_a_long_index(self):
