@@ -8,6 +8,8 @@ turnstile_bad turnstile refused
 porch porch proved
 border_same border proved
 border_bad border refused
+awning_rare awning refused
+turnstile_rare turnstile refused
 quot_start quot_start proved
 quot_wide quot_few proved
 quot_late late proved

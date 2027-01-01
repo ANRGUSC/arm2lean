@@ -34,6 +34,9 @@ def contract : Contract := ⟨pre, post⟩
 theorem witness : ∃ i, contract.pre i = true := ⟨⟨{w}⟩, by decide⟩
 end {n}
 ''')
+# wrong at one rare input only, so that no search finds it and the prover itself has to refuse
+C['awning_rare'] = (A, '[n, m], _, _ => o.ret.toNat == (if m.toNat > 2 then 90 else if m.toNat == 2 then 41 else if n.toNat == 613 then 5 else m.toNat + 17)', 'refused')
+C['turnstile_rare'] = (T, '[p, s], _, _ => o.ret.toNat == p.toNat * (if s.toNat == 0 then 3 else if s.toNat == 1 then 7 else 12) + (if p.toNat == 77123 then 1 else 0)', 'refused')
 old = [l for l in (X / 'old.txt').read_text().split('\n') if l]
 (R / 'scratch/cases.txt').write_text(''.join(f'{n} {c[0][0]} {c[2]}\n' for n, c in C.items()) + '\n'.join(old) + '\n')
 o = X / 'own.o'
