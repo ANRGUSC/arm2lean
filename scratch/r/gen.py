@@ -81,3 +81,7 @@ for of in ('spread_bytes', 'tier_small', 'tier_staged', 'layer_weight', 'note_by
     k = f'rec_{of}'; u = (E / f'contracts/{of}.lean').read_text()
     u = u.replace('def contract : Contract := ⟨pre, post⟩', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef preR (i : In) : Bool := down 2 && pre i\ndef contract : Contract := ⟨preR, post⟩').replace(f'namespace {of}', f'namespace {k}').replace(f'end {of}', f'end {k}')
     assert 'preR, post' in u; put(k, u, json.loads((E / f'contracts/{of}.json').read_text()), E / f'elf/{of}.elf')
+for n in (16, 20, 24, 28, 32):
+    k = f'widen{n}'; elf(k); u = (E / 'contracts/spread_bytes.lean').read_text()
+    u = u.replace('len.toNat ≤ 12', f'len.toNat ≤ {n}').replace('def contract : Contract := ⟨pre, post⟩', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef preR (i : In) : Bool := down 2 && pre i\ndef contract : Contract := ⟨preR, post⟩').replace('namespace spread_bytes', f'namespace {k}').replace('end spread_bytes', f'end {k}')
+    assert f'≤ {n}' in u; put(k, u, json.loads((E / 'contracts/spread_bytes.json').read_text()), X / f'elf/{k}.elf')
