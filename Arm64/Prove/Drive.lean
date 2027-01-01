@@ -1918,6 +1918,10 @@ where
     return ([(`hE, hE), (`sz, toExpr sz), (`rn, toExpr rn), (`hsp, ← spProof w (.off rn 0)), (`hal, ← multiple base), (`hal', ← multiple s.off)]
       ++ (← memArgs w s sz.bytes), s)
   cond (nT nF nS : Name) (nm : List (Name × Expr)) (P h : Expr) : Y Expr := do
+    let (P, h) ← if (← getThe ES).rounds then do
+        let (Q, e) ← Rounds.withNames P
+        pure (Q, ← if Q == P then pure h else mkEqTrans h e)
+      else pure (P, h)
     match ← decideP P with
     | .yes hp => rule nT w (nm ++ [(`hc, ← mkOfEqTrue (← mkEqTrans h hp))])
     | .no hp => rule nF w (nm ++ [(`hc, ← mkEqTrans h hp)])

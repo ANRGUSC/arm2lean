@@ -178,15 +178,24 @@ theorem mask_done {w : Nat} {x : BitVec w} : (x &&& 0#w = 0#w) ↔ True := by si
 /-- Facts that a few bits of a word are all 0, or not, as facts about these bits of its number: a contract asks for one bit at a time. -/
 def maskFacts : MetaM (Array (Expr × Expr)) := do
   let mut out := #[]
+  let named ← Rounds.names
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
-    let ty ← instantiateMVars d.type
-    let some (_, a, b) := (ty.not?.getD ty).eq? | continue
+    let mut ty ← instantiateMVars d.type
+    let mut fact := d.toExpr
+    let some (_, a0, b) := (ty.not?.getD ty).eq? | continue
+    let mut a := a0
+    -- the test may be of a name for the masked word
+    if let some (x, v, h) := named.find? (·.1 == a0) then
+      let f ← mkLambdaFVars #[x] ty
+      fact ← mkEqMP (mkExpectedPropHint (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h)) (← mkEq ty (mkApp f v).headBeta)) fact
+      ty := (mkApp f v).headBeta
+      a := v
     unless wordLit? b == some 0 do continue
     let (``HAnd.hAnd, #[_, _, _, _, x, m]) := a.getAppFnArgs | continue
     let some k := wordLit? m | continue
     let some w ← Rounds.width? x | continue
-    let bits := (List.range w).filter fun i => k >>> i % 2 == 1
+    let bits := (List.range w).filter fun i => (k >>> i) % 2 == 1
     if bits.length > 8 then continue
     -- the lowest bit first
     let mut rest := k
@@ -203,7 +212,7 @@ def maskFacts : MetaM (Array (Expr × Expr)) := do
     let c ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
     let (r, _) ← simp ty c
     if r.expr == ty then continue
-    out := out.push (r.expr, ← mkEqMP (← r.getProof) d.toExpr)
+    out := out.push (r.expr, ← mkEqMP (← r.getProof) fact)
   return out
 
 /-- What the evaluation of a contract needs, for the goal with the values `es`. -/
@@ -289,17 +298,19 @@ def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.
   let (_, g') ← (← g.assert `hrounds (mkApp (mkConst ``Held) r.expr) h).intro1P
   return some (← g'.tryClear d.fvarId)
 
-/-- Before an instruction: names for whole words of the input, for all values before a branch and at the head of a loop, and there the premise
-comes next. `none`: the path is impossible. -/
+/-- Before an instruction: names for whole words of the input, and for all values before a branch and at the head of a loop. Before a branch the
+premise comes next, so that it can speak of the words that the branch is about to test: if the contract has no round after this one, it says how the
+test ends. `none`: the path is impossible. -/
 def beforeStep (g : MVarId) (w : WPv) (a : Nat) (ownDefs : Name → MetaM (Array Name)) : X (Option MVarId) := do
   let isHead := (← head? a).isSome
   let branches := match ← peek a with | some (.bcond ..) | some (.cbz ..) | some (.tbz ..) => true | _ => false
   let (g, w) ← nameValues g w (isHead || branches)
-  unless isHead do return g
-  let n := (← get).arrivals.getD a 0
-  if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
-  modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
-  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
+  if isHead then
+    let n := (← get).arrivals.getD a 0
+    if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
+    modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
+    a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
+  unless branches do return g
   premise g w (← contractIds w ownDefs)
 
 /-- The postcondition, evaluated. What is left is about words that are unknowns from here on, with the bounds of the small ones. -/
