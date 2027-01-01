@@ -460,6 +460,8 @@ partial def chosenEq (a b : Expr) : Y Expr := do
 /-- Contents with the same stores. -/
 partial def contentsEq (c c' : Expr) : Y Expr := do
   if c == c' then return ← mkEqRefl c
+  -- numerals may be written in two ways
+  if c.isAppOf ``Mm.base then if ← withReducibleAndInstances (isDefEq c c') then return ← mkExpectedTypeHint (← mkEqRefl c) (← mkEq c c')
   let (``Mm.wr, #[o, s, v, m]) := c.getAppFnArgs | throwError "the contents change"
   let (``Mm.wr, #[o', s', v', m']) := c'.getAppFnArgs | throwError "the contents change"
   unless o == o' && s == s' do throwError "the contents change"
