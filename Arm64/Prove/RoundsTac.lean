@@ -15,10 +15,11 @@ It is a fallback for one kind of function: the precondition uses a recursive def
 namespace Arm64.Prove
 open Lean Meta Elab Tactic Arm64.Machine
 
-/-- Seconds that the way without rounds has first, for a function that the run by rounds may help. Every other function has no such limit. -/
-register_option a64.beforeRounds : Nat := { defValue := 40, descr := "seconds for the proof without rounds before the run by rounds" }
-/-- Seconds for the run by rounds. What is left after it belongs to the way without rounds again. -/
-register_option a64.rounds : Nat := { defValue := 90, descr := "seconds for the run by rounds" }
+/-- Seconds for a proof without rounds of a function that the run by rounds may help; 0: no limit. Every other function has none, whatever this says. -/
+register_option a64.limit : Nat := { defValue := 0, descr := "seconds after which a proof that rounds may help ends its process" }
+/-- The messages of a proof with such a limit. `tools/prove` reads the second one. -/
+def limitNote : String := "recursive precondition and a loop: this proof has a limit"
+def roundsNote : String := "the run by rounds is next"
 
 /-- Whether the run by rounds is on. The tactics at the end of a path look at it. -/
 initialize byRounds : IO.Ref Bool ← IO.mkRef false
@@ -383,21 +384,24 @@ def residentMB : IO Nat := do
     return (((s.splitOn " ")[1]?.bind (·.toNat?)).getD 0) * 4 / 1024
   catch _ => return 0
 
-/-- Work with a limit in seconds and in memory, after which it is interrupted, in all its threads. The messages of the proof have the `note`: nothing
-else in the prover sets a limit of this kind. -/
-def withBudget (secs mb : Nat) (note : String) (act : TacticM Unit) : TacticM (Except Exception Unit) := do
-  logInfo note
-  let tk ← IO.CancelToken.new
+/-- Write this and end the process. In a thread of its own, because output of the thread that runs a tactic is kept for its messages, which an ended
+process never writes. -/
+def endNow (s : String) : IO Unit := do
+  let t ← IO.asTask (prio := .dedicated) do
+    IO.eprintln s
+    (← IO.getStderr).flush
+    (IO.Process.exit 1 : IO Unit)
+  discard <| IO.wait t
+
+/-- End the process after so many seconds, or when it holds more than 3000 MB, about half of what a proof may use, unless the result is set before. An
+interrupt would not do: the linear arithmetic of Lean never looks at one, and what a stopped run held would stay with the next one. -/
+def endAfter (secs : Nat) (mb : Nat := 3000) : IO (IO.Ref Bool) := do
   let over ← IO.mkRef false
   discard <| IO.asTask (prio := .dedicated) do
     for _ in [0:secs * 5] do
       if (← over.get) || mb < (← residentMB) then break
       IO.sleep 200
-    unless ← over.get do tk.set
-  let act' := withTheReader Core.Context (fun c => { c with cancelTk? := some tk }) act
-  let r ← (fun c1 s1 c2 s2 c3 s3 c4 s4 => do
-    try act' c1 s1 c2 s2 c3 s3 c4 s4; return .ok () catch ex => return .error ex : TacticM (Except Exception Unit))
-  over.set true
-  return r
+    unless ← over.get do endNow s!"{limitNote}\n{roundsNote}: this proof has reached its limit"
+  return over
 
 end Arm64.Prove

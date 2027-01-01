@@ -553,8 +553,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
       return (← instantiateMVars (mkMVar g), (es.envs.getD #[]).push (← getEnv))
     try withOptions (fun o => o.setBool `debug.skipKernelTC true) (run.run' mc ms)
     catch ex => cx.failed.modify (·.or (some ex)); throw ex
-  -- a run with a time budget (`withBudget`) stops its threads too
-  let f ← Core.wrapAsync body (← readThe Core.Context).cancelTk?
+  let f ← Core.wrapAsync body none
   let t ← EIO.asTask (f ())
   return do
     let (h, envs) ← match ← IO.wait t with
@@ -2146,37 +2145,24 @@ def roundsRun : TacticM Unit := do
     return g
   replaceMainGoal [g]
   a64Run .rounds
+  logInfo "proved by rounds"
 
-/-- Memory in MB for the first try without rounds, about half of what a proof may use, and for the run by rounds. -/
-def oldWayMB : Nat := 3000
-def roundsMB : Nat := 5000
-/-- Every proof with such a limit says so in its messages. -/
-def budgetNote : String := "recursive precondition and a loop: the proof without rounds had a limit"
-
-/-- The proof after `a64_init`. A function that the run by rounds may help is first tried like every other, but for `a64.beforeRounds` seconds and up
-to `oldWayMB` at most. If that fails, the run by rounds has `a64.rounds` seconds. If this fails as well and the first try was cut off, it is tried like
-every other again, without a limit of its own. -/
+/-- The proof after `a64_init`. For a function that the run by rounds may help, a caller can set a limit (`a64.limit`): at the limit, or when
+the proof fails, the process ends, and `tools/prove` starts the run by rounds in a new one. The messages say `limitNote` whenever there was a limit, and `roundsNote` if this proof has failed
+or was ended, so that rounds are next. For every other function the option does nothing. -/
 def a64Go (mode : RunMode) : TacticM Unit := do
   let old : TacticM Unit := do
     evalTactic (← `(tactic| a64_pre))
     a64Run mode
-  unless mode != .summaries && (← roundsMayHelp) do return ← old
-  let saved ← saveState
-  let opts ← getOptions
-  let .error ex ← withBudget (a64.beforeRounds.get opts) oldWayMB budgetNote old | return
-  let why ← ex.toMessageData.toString
-  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: the way without them ended: {if ex.isInterrupt then "time" else why}"
-  saved.restore
-  let how := m!"{budgetNote} {if ex.isInterrupt then "and was cut off" else "and failed"}"
-  match ← withBudget (a64.rounds.get opts) roundsMB "the run by rounds had a limit" roundsRun with
-  | .ok _ => logInfo how; logInfo "proved by rounds"
-  | .error ex' =>
-    a64Log fun _ => return s!"{← IO.monoMsNow} rounds: failed: {← ex'.toMessageData.toString}"
-    saved.restore
-    resetRun
-    unless ex.isInterrupt do throw ex
-    old
-    logInfo m!"{how}, the run by rounds failed, and the proof without rounds was started again"
+  let secs := a64.limit.get (← getOptions)
+  unless secs > 0 && mode != .summaries && (← roundsMayHelp) do return ← old
+  logInfo limitNote
+  let over ← endAfter secs
+  try old catch ex =>
+    over.set true
+    -- the process ends here as well: threads of this proof may be at work for minutes
+    endNow s!"error: {← ex.toMessageData.toString}\n{limitNote}\n{roundsNote}: this proof has failed"
+  over.set true
 
 elab "a64_go" : tactic => a64Go .all
 elab "a64_go_early" : tactic => a64Go .early
@@ -2196,7 +2182,7 @@ message then ends with `startNote`. -/
 macro "prove_contract_early" : tactic => `(tactic| (a64_shape; a64_init; a64_go_early))
 /-- `prove_contract` with loop summaries from the start: the run that `prove_contract_early` has put off. -/
 macro "prove_contract_summaries" : tactic => `(tactic| (a64_shape; a64_init; a64_go_summaries))
-/-- `prove_contract` by rounds from the start, for tests: it shows whether the run by rounds proves a function, whatever the other ways do. -/
+/-- `prove_contract` by rounds (`Rounds.lean`) and nothing else. `tools/prove` tries it where `a64Go` says that it is next. -/
 macro "prove_contract_rounds" : tactic => `(tactic| (a64_shape; a64_init; a64_go_rounds))
 
 end Arm64.Prove

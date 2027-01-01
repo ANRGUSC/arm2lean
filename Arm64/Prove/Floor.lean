@@ -211,7 +211,6 @@ where
 
 /-- Interval of a polynomial. A quotient and what it is the quotient of are taken together. -/
 partial def interval (p : Poly) (fuel : Nat := 1) : FM (Option (Int × Int)) := do
-  Core.checkInterrupted
   let mut best := match ← interval0 p, ← relaxed p with
     | some (a, b), some (c, d) => some (max a c, min b d)
     | some r, none | none, some r => some r
@@ -284,7 +283,6 @@ def newAtom (a : FAtom) : FM Nat := do
 
 /-- `p / m` in normal form, with the proof. -/
 partial def divP (p : Poly) (m : Nat) (fuel : Nat := 12) : FM (Poly × Expr) := do
-  Core.checkInterrupted
   let pe ← polyE p
   let mI : Int := m
   let mE := iLit mI
@@ -445,7 +443,6 @@ def findCuts (es : List Expr) : Std.HashMap Expr Nat := Id.run do
 mutual
 /-- Normal form of a number, with the proof of `↑e = p`. -/
 partial def fnf (e : Expr) : FM (Poly × Expr) := do
-  Core.checkInterrupted
   let e := e.consumeMData
   if let some r := (← get).cache[e]? then return r
   let r ← go e
@@ -630,7 +627,6 @@ where
 
 /-- The statement with all numbers in normal form, and the proof that it is equal. -/
 partial def fnfProp (p : Expr) : FM (Expr × Expr) := do
-  Core.checkInterrupted
   let p := p.consumeMData
   let two (f a b : Expr) : FM (Expr × Expr) := do
     let (a', ha) ← fnfProp a; let (b', hb) ← fnfProp b
