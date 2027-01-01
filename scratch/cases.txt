@@ -1,0 +1,17 @@
+awning awning proved
+awning_bad awning refused
+stencil stencil proved
+stencil_bad stencil refused
+border border proved
+turnstile turnstile proved
+turnstile_bad turnstile refused
+porch porch proved
+border_same border proved
+border_bad border refused
+quot_start quot_start proved
+quot_wide quot_few proved
+quot_late late proved
+k_few k_few proved
+k_back k_back proved
+k_reg k_reg proved
+w_grow_bad w_grow refused
