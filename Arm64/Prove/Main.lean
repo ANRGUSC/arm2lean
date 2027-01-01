@@ -576,8 +576,8 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   setEnv env
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
-  -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
   if let some c := (← read).chain then c.add (← read).failed env h.getUsedConstants
+  -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead }
   g.assign h
 
