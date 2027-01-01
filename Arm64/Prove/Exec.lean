@@ -27,6 +27,8 @@ deriving instance ToExpr for Instr
 
 /-- Recursive definitions of the contract, if the precondition was opened with them as they stand (`a64_pre`). -/
 initialize foldedDefs : IO.Ref (Array Name) ← IO.mkRef #[]
+/-- The other definitions of the precondition in that case: these may be unfolded. -/
+initialize flatDefs : IO.Ref (Array Name) ← IO.mkRef #[]
 
 /-- The kernel's work of a run, one theorem after another in a task beside the search: an environment that holds the theorems of all paths
 that are done (`Chain.add` in `Main.lean`). -/

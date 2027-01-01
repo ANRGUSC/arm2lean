@@ -179,7 +179,7 @@ elab "a64_pre" : tactic => do
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
   let ids := (#[c] ++ defs).map fun n => mkIdent n
-  foldedDefs.set #[]
+  foldedDefs.set #[]; flatDefs.set #[]
   let why ← IO.mkRef (none : Option String)
   try evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
   catch ex => why.set (some (reason (← ex.toMessageData.toString)))
@@ -197,6 +197,7 @@ elab "a64_pre" : tactic => do
       try
         evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
         foldedDefs.set (← defs.filterM fun n => isRecursive n)
+        flatDefs.set flat
         -- what `split` needs about the matches in these definitions: now, because a theorem of a path cannot hand it on
         for n in ← foldedDefs.get do
           let mut todo := [n]; let mut seen : NameSet := {}
@@ -255,7 +256,11 @@ elab "a64_pre" : tactic => do
       let mut g := g
       for d in ← getLCtx do
         if d.isImplementationDetail || !(← isProp d.type) then continue
-        if ((← instantiateMVars d.type).find? fun e => e.isConst && flat.contains e.constName!).isSome then
+        let ty ← instantiateMVars d.type
+        -- a check `f .. = true` by recursion over a list is of use, whatever it compares with (`splitChain`)
+        if let some (_, e, t) := ty.eq? then if t.isConstOf ``true then
+          if let some f := e.getAppFn.constName? then if (← foldedDefs.get).contains f then continue
+        if (ty.find? fun e => e.isConst && flat.contains e.constName!).isSome then
           a64Log fun _ => return "a fact of the precondition is left out"
           g ← try g.clear d.fvarId catch _ => pure g
       return g)
@@ -1180,7 +1185,8 @@ partial def recAnswers (g : MVarId) (fuel : Nat := 24) : X (List (MVarId × Arra
     return none
   if let some (r, h, v?) := next? then
     let (_, g) ← (← g.assert `hrec (← g.withContext do instantiateMVars (← inferType h)) h).intro1P
-    let g ← try g.clear r.h catch _ => pure g
+    -- a fact with the literal fuel of the contract stays: the postcondition may name the definition itself, not its list
+    let g ← if v?.isSome then (try g.clear r.h catch _ => pure g) else pure g
     let gs ← match v? with
       | none => pure [g]
       | some v => do

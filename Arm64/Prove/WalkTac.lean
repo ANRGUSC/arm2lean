@@ -40,6 +40,20 @@ def fuelPos? (fn : Name) : MetaM (Option Nat) := do
   if let some i ← getStructuralRecArgPos? fn then return some i
   return none
 
+/-- The arguments that a recursive call changes, without the fuel: the record number. Others, the region or the number of records, stay. -/
+def moving (fn : Name) : MetaM (Array Nat) := do
+  let some eq ← getUnfoldEqnFor? fn (nonRec := true) | return #[]
+  let fuel := (← fuelPos? fn).getD 1000
+  forallTelescope (← inferType (← mkConstWithLevelParams eq)) fun _ ty => do
+    let some (_, lhs, rhs) := ty.eq? | return #[]
+    let args := lhs.getAppArgs
+    let mut out := #[]
+    for i in [0:args.size] do
+      if i == fuel then continue
+      let differs := (rhs.find? fun t => t.isAppOfArity fn args.size && t.getArg! i != args[i]!).isSome
+      if differs then out := out.push i
+    return out
+
 def hasRec (e : Expr) : MetaM Bool := do
   let defs ← foldedDefs.get
   return (e.find? fun t => t.isConst && defs.contains t.constName!).isSome
@@ -107,12 +121,12 @@ def plainFacts (g : MVarId) (old : LocalContext) : MetaM (Option MVarId) := do
     g := g'
   return some g
 
-/-- Split what stands in `h` until no choice is left. -/
+/-- Split what stands in `h` until no choice is left. A list `a ++ [x] ++ b` becomes `a ++ x :: b`. -/
 def splitAll (g : MVarId) (h : Name) : MetaM (List MVarId) := do
   let id := mkIdent h
-  let gs ← runScript g (← `(tactic| ((try simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff] at $id:ident); (repeat' split at $id:ident))))
+  let gs ← runScript g (← `(tactic| ((try simp only [Option.bind_eq_bind, Option.pure_def, Option.map_eq_map, Option.map_eq_some_iff, Option.bind_eq_some_iff, List.append_assoc, List.cons_append, List.nil_append] at $id:ident); (repeat' split at $id:ident))))
   gs.filterMapM fun g => do
-    let gs ← try runScript g (← `(tactic| simp only [Option.map_eq_some_iff, Option.bind_eq_some_iff, reduceCtorEq] at $id:ident)) catch _ => pure [g]
+    let gs ← try runScript g (← `(tactic| simp only [Option.bind_eq_bind, Option.pure_def, Option.map_eq_map, Option.map_eq_some_iff, Option.bind_eq_some_iff, List.append_assoc, List.cons_append, List.nil_append, reduceCtorEq] at $id:ident)) catch _ => pure [g]
     let [g] := gs | return none
     tidy g
 
@@ -137,7 +151,8 @@ def openRec (g : MVarId) (r : RecFact) : MetaM (List MVarId) := do
       | some ty => pure (← (← g.assert `hrec ty (mkFVar r.h)).intro1P).2
       | none => pure g
     try g.clear r.h catch _ => pure g
-  let gs ← runScript g (← `(tactic| simp only [$(mkIdent r.fn):ident, ↓reduceIte, Nat.reduceBEq, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at $(mkIdent `hrec):ident))
+  let flat := (← flatDefs.get).map fun n => mkIdent n
+  let gs ← runScript g (← `(tactic| simp only [$(mkIdent r.fn):ident, $[$flat:ident],*, BitVec.ofNat_eq_ofNat, ↓reduceIte, Nat.reduceBEq, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at $(mkIdent `hrec):ident))
   let mut out := []
   for g in gs do
     for g in ← splitAll g `hrec do
@@ -195,7 +210,8 @@ def splitChain (g : MVarId) (h : FVarId) : MetaM (Option MVarId) := g.withContex
     let R ← withLocalDeclD `a α fun a => withLocalDeclD `b α fun b => withLocalDeclD `l LT fun l => do
       let rest ← mkAppM ``List.cons #[b, l]
       let lhs := mkApp f (← mkAppM ``List.cons #[a, rest])
-      let ts ← ({} : SimpTheorems).addDeclToUnfold fn
+      let mut ts ← ({} : SimpTheorems).addDeclToUnfold fn
+      for n in ← flatDefs.get do ts ← ts.addDeclToUnfold n
       let (r, _) ← simp lhs (← Simp.mkContext (config := {}) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems))
       let (``Bool.and, #[p, q]) := r.expr.getAppFnArgs | throwError "no check of neighbours"
       let tail := mkApp f rest
@@ -217,10 +233,11 @@ def splitChain (g : MVarId) (h : FVarId) : MetaM (Option MVarId) := g.withContex
       let gs ← runScript m.mvarId! t
       unless gs.isEmpty do throwError "check of neighbours"
       instantiateMVars m
-    let hs := #[← prove tr (← `(tactic| (intro a b c h1 h2; simp only [decide_eq_true_eq, beq_iff_eq, bne_iff_ne, Nat.ble_eq, Nat.blt_eq, Bool.not_eq_true', decide_eq_false_iff_not] at *; omega))),
+    let flat := (← flatDefs.get).map fun n => mkIdent n
+    let hs := #[← prove tr (← `(tactic| (intro a b c h1 h2; simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, Nat.ble_eq, Nat.blt_eq, Bool.not_eq_true', decide_eq_false_iff_not] at *; omega))),
       ← prove (← mkEq nil (mkConst ``true)) (← `(tactic| simp only [$id:ident])),
       ← prove one (← `(tactic| (intro a; simp only [$id:ident]))),
-      ← prove two (← `(tactic| (intro a b l; simp only [$id:ident, Bool.and_eq_true]; try exact and_comm))), mkFVar h]
+      ← prove two (← `(tactic| (intro a b l; simp only [$id:ident, $[$flat:ident],*, Bool.and_eq_true]; try exact and_comm))), mkFVar h]
     let pf ← mkAppOptM (if front then ``chain_split' else ``chain_split) (#[some α, some f, some R] ++ hs.map some |>.insertIdx! 7 none |>.insertIdx! 7 none |> fun a => if front then a else a.insertIdx! 7 none)
     let ty ← instantiateMVars (← inferType pf)
     let (_, g) ← (← g.assert `hparts ty pf).intro1P
@@ -253,6 +270,7 @@ def asProp (p : Expr) : MetaM Simp.Result := do
   let mut ts : SimpTheorems := {}
   for n in #[``beq_iff_eq, ``bne_iff_ne, ``ne_eq, ``Bool.and_eq_true, ``Bool.or_eq_true, ``Bool.not_eq_true', ``decide_eq_true_eq, ``decide_eq_false_iff_not, ``beq_eq_false_iff_ne, ``Nat.ble_eq, ``Nat.blt_eq] do
     ts ← ts.addConst n
+  for n in ← flatDefs.get do ts ← ts.addDeclToUnfold n
   let (r, _) ← simp (← mkEq p.headBeta (mkConst ``true)) (← Simp.mkContext (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems))
   return r
 
@@ -343,6 +361,16 @@ abbrev Misfit := Array Nat × Array Nat
 def linkOf? (e : Expr) : Option Expr :=
   if e.isAppOfArity ``BitVec.toNat 2 && (wordLit? e.appArg!).isNone then some e.appArg! else none
 
+/-- `e` with every term that is `k` up to reducible definitions (the type of a byte has two names) written as `k`. -/
+def spelled (k e : Expr) : MetaM Expr := do
+  if !k.isApp then return e
+  let mut out := #[]
+  for t in openElems e do
+    if t != k && t.getAppFn.constName? == k.getAppFn.constName? && !out.contains t then
+      if ← withReducibleAndInstances (isDefEq t k) then out := out.push t
+  if out.isEmpty then return e
+  return e.replace fun t => if out.contains t then some k else none
+
 /-- The new goals for the loop at `h`, by induction on the fuel of a fact that the registers depend on. -/
 def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr)) (bad : Misfit) : X (Option (Array MVarId)) := g.withContext do
   unless w.r.isAppOfArity ``regs 33 do return none
@@ -350,7 +378,12 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
   for r in ← recFacts do
     let some fuel ← fuelPos? r.fn | continue
     unless (r.args[fuel]?.bind natLit?).isSome do continue
-    let some at_ := r.args.findIdx? (fun a => match linkOf? a with | some k => rs.any fun x => (x.find? (· == k)).isSome | none => false) | continue
+    let mv ← moving r.fn
+    -- the registers, with a record number as the fact has it
+    let mut rs := rs
+    for i in mv do
+      if let some k := (r.args[i]?).bind linkOf? then rs ← rs.mapM fun x => spelled k x
+    let some at_ := r.args.zipIdx.findIdx? (fun (a, i) => mv.contains i && match linkOf? a with | some k => rs.any fun x => (x.find? (· == k)).isSome | none => false) | continue
     unless r.list.isFVar do continue
     let k0 := (r.args[at_]!).appArg!
     let l0 := r.list
@@ -365,7 +398,7 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
       let t ← instantiateMVars d.type
       unless ← isProp t do continue
       if t.isAppOf ``Env.Ok || t.isAppOf ``Below || t.isAppOf ``Again then continue
-      if t.containsFVar l0.fvarId! || (t.find? (· == k0)).isSome then found := found.push d
+      if t.containsFVar l0.fvarId! || ((← spelled k0 t).find? (· == k0)).isSome then found := found.push d
     let Ps := found.zipIdx.filter fun (_, i) => !bad.2.contains i
     let last := (← lastBranch? h).map (·.1) |>.getD h
     let _ := last
@@ -379,7 +412,7 @@ def startWalk (g : MVarId) (w : WPv) (h : Nat) (qs : RecFact → X (Array Expr))
         let mut b := { w with r := mkAppN w.r.getAppFn regs, f := fl }.expr
         b ← mkForallFVars (#[fl] ++ ts) b
         for q in T.reverse do b := .forallE `hsame (← mkEq (abs q k l) q) b .default
-        for (d, i) in Ps.reverse do b := .forallE (Name.mkSimple s!"p{i}") (abs (← instantiateMVars d.type) k l) b .default
+        for (d, i) in Ps.reverse do b := .forallE (Name.mkSimple s!"p{i}") (abs (← spelled k0 (← instantiateMVars d.type)) k l) b .default
         let F := mkAppN (mkConst r.fn) ((r.args.set! fuel n).set! at_ (mkApp2 (mkConst ``BitVec.toNat) k0W k))
         b := .forallE `hrec (← mkEq F (← mkAppM ``Option.some #[l])) b .default
         mkLambdaFVars #[n] (← mkForallFVars #[k, l] b)
@@ -427,6 +460,8 @@ partial def chosenEq (a b : Expr) : Y Expr := do
 /-- Contents with the same stores. -/
 partial def contentsEq (c c' : Expr) : Y Expr := do
   if c == c' then return ← mkEqRefl c
+  -- numerals may be written in two ways
+  if c.isAppOf ``Mm.base then if ← withReducibleAndInstances (isDefEq c c') then return ← mkExpectedTypeHint (← mkEqRefl c) (← mkEq c c')
   let (``Mm.wr, #[o, s, v, m]) := c.getAppFnArgs | throwError "the contents change"
   let (``Mm.wr, #[o', s', v', m']) := c'.getAppFnArgs | throwError "the contents change"
   unless o == o' && s == s' do throwError "the contents change"
@@ -471,6 +506,7 @@ def closeWalk (g : MVarId) (w : WPv) (ih : LocalDecl) (misfit : IO.Ref Misfit) :
             | _ => throwError "walk"
           pf := mkApp pf x; e := b.instantiate1 x
         let some w' := wp? e | throwError "walk"
+        let rs ← rs.mapM fun x => spelled k x
         unless w'.E == w.E do throwError "the exclusive monitor changes"
         let mut same := #[]
         for (c, c') in (listElems w.C).zip (listElems w'.C) do
