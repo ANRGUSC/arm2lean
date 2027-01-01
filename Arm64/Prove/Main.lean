@@ -162,6 +162,9 @@ def reason (msg : String) : String :=
   else if (msg.splitOn "heartbeats").length > 1 then "heartbeats"
   else if (msg.splitOn "no progress").length > 1 then "no progress" else "another error"
 
+/-- Thousands of heartbeats for opening a precondition with a recursive definition, before such definitions stay as they stand. -/
+def openBeats : Nat := 200000
+
 /-- Unfold the precondition into facts. -/
 elab "a64_pre" : tactic => do
   let g ← getMainGoal
@@ -181,8 +184,21 @@ elab "a64_pre" : tactic => do
   let ids := (#[c] ++ defs).map fun n => mkIdent n
   foldedDefs.set #[]; flatDefs.set #[]
   let why ← IO.mkRef (none : Option String)
-  try evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
-  catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  let flat ← defs.filterM fun n => return !(← isRecursive n)
+  let opening : TacticM Unit := do evalTactic (← `(tactic| simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident))
+  let t0 ← IO.monoMsNow
+  -- Unfolding a recursive definition with a large number for its fuel can take minutes and then give up, or leave a term that nothing can use.
+  -- So there is a limit first, if there is another way.
+  let limited := flat.size < defs.size
+  let saved ← saveState
+  let late ← tryCatchRuntimeEx (do
+      if limited then Core.withCurrHeartbeats <| withTheReader Core.Context (fun c => { c with maxHeartbeats := openBeats * 1000 }) opening
+      else opening
+      return false) fun ex => do
+    saved.restore
+    why.set (some (reason (← ex.toMessageData.toString)))
+    return limited
+  a64Log fun _ => return s!"precondition: {(← IO.monoMsNow) - t0} ms, {(← why.get).getD "opened"}"
   let unopened : TacticM Bool := do
     if (← getGoals).isEmpty then return false
     (← getMainGoal).withContext do
@@ -191,7 +207,6 @@ elab "a64_pre" : tactic => do
       return a.getAppFn.constName? == some ``Contract.pre
   -- a recursive definition may have stopped this, and then nothing is known: once more, with such definitions as they stand
   if ← unopened then
-    let flat ← defs.filterM fun n => return !(← isRecursive n)
     if flat.size < defs.size then
       let ids := (#[c] ++ flat).map fun n => mkIdent n
       try
@@ -212,6 +227,9 @@ elab "a64_pre" : tactic => do
               if let some (.defnInfo d) := (← getEnv).find? c then todo := d.value.getUsedConstants.toList ++ todo
         logInfo m!"the precondition was opened with recursive definitions as they stand ({(← why.get).getD "nothing to simplify"})"
       catch ex => why.set (some (reason (← ex.toMessageData.toString)))
+  -- the definitions as they stand did not help either: then without the limit
+  if late then if ← unopened then
+    try opening; why.set none catch ex => why.set (some (reason (← ex.toMessageData.toString)))
   -- never silently: without the precondition no bound can be shown, and the first message would be about that bound
   if ← unopened then logWarning m!"the precondition was not opened: {(← why.get).getD "nothing to simplify"}"
   -- a pattern on the bytes of a region
