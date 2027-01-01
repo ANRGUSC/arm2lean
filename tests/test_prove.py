@@ -353,13 +353,13 @@ end g
         whole = re.search(r'def startData : List Chunk := \[(.*?)\]\n', texts(plain), re.S)
         self.assertEqual(check_image.check(texts(plain).replace(whole.group(0), f'-- No startData: {local}.\n'), plain), check_image.START)
 
-    def run_tool(self, elf, sig, contract, name):
+    def run_tool(self, elf, sig, contract, name, *more):
         with tempfile.TemporaryDirectory() as t:
             t = pathlib.Path(t)
             (t / 's.json').write_text(sig)
             (t / 'c.lean').write_text(contract)
             r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', t / 's.json', '--contract', t / 'c.lean',
-                                '--name', name, '--out', t], cwd=ROOT, capture_output=True, text=True)
+                                '--name', name, '--out', t, *more], cwd=ROOT, capture_output=True, text=True)
             last = r.stdout.strip().split('\n')[-1]
             return json.loads(last[:last.rindex('}') + 1]), r.stdout + r.stderr
 
@@ -446,6 +446,89 @@ end veil
         self.assertEqual(row['label'], 'unconditional', out)
         self.assertRegex(out, r'loops: 0 summaries')
 
+    def test_counters_that_miss_their_end(self):
+        """A loop that moves a counter in memory until it meets a value has a summary only if the counter gets there. The three that miss it run
+        for ever for some inputs, so unrolling them ends at the time limit whatever the rule does: the trace says why there is no summary."""
+        sys.path.insert(0, str(ROOT / 'tests/fixtures/meters'))
+        import meters
+        reasons = {'stairs': 'no bound', 'bucket': 'stores', 'candles': 'a counter that starts at an unknown value'}
+        for name, (*_, true) in meters.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                meters.write(pathlib.Path(t), name)
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', ROOT / f'tests/fixtures/meters/{name}.elf',
+                                    '--signature', f'{t}/{name}.json', '--contract', f'{t}/{name}.lean', '--name', f'{name}.contract', '--out', f'{t}/out',
+                                    '--seconds', '60'], cwd=ROOT, capture_output=True, text=True, env={**os.environ, 'A64LOG': f'{t}/log'})
+                last = r.stdout.strip().split('\n')[-1]
+                row = json.loads(last[:last.rindex('}') + 1])
+                self.assertEqual((r.returncode == 0, row['label']), (true, 'unconditional' if true else 'inconclusive'), r.stdout + r.stderr)
+                log = (pathlib.Path(t) / 'log').read_text()
+                self.assertEqual(': counter in memory, steps' in log, true)
+                if not true:
+                    self.assertEqual(set(re.findall(r'no summary with a counter in memory: (.*)', log)), {reasons[name]})
+
+    def test_few_notches_are_unrolled(self):
+        """`dim_lamp` has one summary. With at most 15 notches its loop is unrolled, as before there was a summary for it."""
+        sig, text = (EX / 'contracts/dim_lamp.json').read_text(), (EX / 'contracts/dim_lamp.lean').read_text()
+        few = text.replace('night.toNat < 255', 'night.toNat < 255 && 240 ≤ night.toNat').replace('[25]', '[250]')
+        self.assertNotEqual(few, text)
+        for contract, used in ((text, 1), (few, 0)):
+            with self.subTest(used):
+                row, out = self.run_tool(EX / 'elf/dim_lamp.elf', sig, contract, 'dim_lamp.contract',
+                                         '--witness', '{"scalars": [250], "regions": ["0104ff00"]}')
+                self.assertEqual(row['label'], 'unconditional', out)
+                self.assertRegex(out, rf'loops: {used} summaries')
+
+    def test_kernel_beside_the_search(self):
+        """In a run with loop summaries the paths are proved without the kernel, and `withChain` has it check them in another environment. It takes a
+        proof with the theorems that this needs. A wrong proof is an error of the run, also where only a theorem that is needed has one, or one of a path that
+        is not the last. The caller can then try something else, and what was refused is not in the environment."""
+        text = """import Arm64.Prove
+open Lean Meta Arm64.Prove
+def path (chain : Chain) (failed : IO.Ref (Option Exception)) (n : Name) (ty v : Expr) (early : Bool) : MetaM Unit := do
+  addDecl (.thmDecl { name := n, levelParams := [], type := ty, value := v })
+  if early then chain.add failed (← getEnv) #[n]
+def tryChain (paths : List (Name × Expr × Expr)) (early : Bool) (goal last : Expr) : MetaM Unit := do
+  let saved ← Meta.saveState
+  let attempt (paths : List (Name × Expr × Expr)) (goal last : Expr) : MetaM Bool := do
+    let g ← mkFreshExprSyntheticOpaqueMVar goal
+    let failed ← IO.mkRef none
+    withChain failed g.mvarId! fun chain => do
+      for (n, ty, v) in paths do path chain failed n ty v early
+      g.mvarId!.assign last
+    let env ← getEnv
+    return paths.all fun (n, _) => (env.checked.get.find? n).isSome
+  let said ← try pure s!"checked {← attempt paths goal last}" catch _ => do
+    saved.restore
+    let next ← attempt [(`later, mkConst ``True, mkConst ``True.intro)] (mkConst ``True) (mkConst `later)
+    let env ← getEnv
+    let left := paths.any fun (n, _) => (env.checked.get.find? n).isSome
+    pure s!"refused, next {next}, left {left}"
+  saved.restore
+  logInfo m!"{said}"
+run_meta tryChain [(`one, mkConst ``True, mkConst ``True.intro), (`two, mkConst ``True, mkConst `one)] false (mkConst ``True) (mkConst `two)
+run_meta tryChain [(`a1, mkConst ``False, mkConst ``True.intro)] false (mkConst ``False) (mkConst `a1)
+run_meta tryChain [(`b1, mkConst ``False, mkConst ``True.intro), (`b2, mkConst ``False, mkConst `b1)] false (mkConst ``False) (mkConst `b2)
+run_meta tryChain [(`c1, mkConst ``False, mkConst ``True.intro), (`c2, mkConst ``True, mkConst ``True.intro)] true (mkConst ``True) (mkConst `c2)
+"""
+        with tempfile.TemporaryDirectory() as t:
+            f = pathlib.Path(t) / 'c.lean'
+            f.write_text(text)
+            out, _, _, why = core.lean([f], [core.LIB], 120)
+        self.assertEqual((out.strip().split('\n'), why), (['checked true'] + 3 * ['refused, next true, left false'], None))
+
+    def test_goals_that_only_known_counts_settle(self):
+        """The loop has a summary with its counter in memory, but the goal after it needs the count as a number. All that the prover did before there
+        was this shape follows: unrolling for any start data where a start byte was read (`pump_season`), and the summary of the long loop with
+        its counter in a register, after the pump (`pump_yard`) or before it (`yard_pump`)."""
+        sys.path.insert(0, str(ROOT / 'tests/fixtures/pumps'))
+        import pumps
+        for name, case in pumps.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                pumps.write(pathlib.Path(t), name)
+                row, out = self.run_tool(ROOT / f'tests/fixtures/pumps/{name}.elf', (pathlib.Path(t) / f'{name}.json').read_text(),
+                                         (pathlib.Path(t) / f'{name}.lean').read_text(), f'{name}.contract', '--witness', json.dumps(case[3]))
+                self.assertEqual((row['label'], row.get('claim')), ('unconditional', 'meets any data' if name == 'pump_season' else 'meets'), out)
+
     def test_loops_in_a_row_after_start_data(self):
         """`note_bytes` is of the kind of `spread_bytes` and reads a start byte first that it does not use. The rule for later loops stops the first
         run, and the summaries would be put off: before that the loops are unrolled without the rule, which proves the claim for any start
@@ -483,6 +566,75 @@ end veil
             self.assertIn('level % 16384', past)
             rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
             self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
+
+    def test_sorted_runs(self):
+        """`tier_small` and `layer_weight` state their result by a sorted list of runs (both are examples and prove). A list with one wrong value, one start
+        that is off by one, or a wrong result outside the list is refused; the list stays sorted each time, so it is the comparison with the table that refuses.
+        `valve_frame` has a true contract that the rule doesn't cover (docs/proofs.md, Limits): one entry for eight inputs, and bytes that also hold input bits.
+        The steps after that take longer than any limit, so the trace says how far the rule for runs came. `seat_zone` proved before there was
+        that rule and still does: its runs count rows, two seats each, so the rule refuses and each run is a comparison as before."""
+        def run(name, folder, text, label='inconclusive', seconds='300'):
+            with tempfile.TemporaryDirectory() as t:
+                c = pathlib.Path(t) / 'c.lean'
+                c.write_text(text)
+                elf = (EX / 'elf' if folder == EX else folder) / f'{name}.elf'
+                sig = (EX / 'contracts' if folder == EX else folder) / f'{name}.json'
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', sig, '--contract', c,
+                                    '--name', f'{name}.contract', '--out', t, '--seconds', seconds], cwd=ROOT, capture_output=True, text=True,
+                                   env={**os.environ, 'A64LOG': f'{t}/log'})
+                last = r.stdout.strip().split('\n')[-1]
+                self.assertEqual(r.returncode == 0, label == 'unconditional', r.stdout + r.stderr)
+                self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], label, r.stdout + r.stderr)
+                return (pathlib.Path(t) / 'log').read_text()
+        # an input beyond the list is one that the search for counterexamples tries
+        for name, what, old, new, label in [('tier_small', 'a value', '(18706, 6)', '(18706, 7)', 'inconclusive'),
+                                            ('tier_small', 'a start', '(14291, 0)', '(14292, 0)', 'inconclusive'),
+                                            ('layer_weight', 'outside', 'else 2 ^ 32 - 1', 'else 2 ^ 32 - 2', 'contradicted')]:
+            with self.subTest(name, wrong=what):
+                good = (EX / f'contracts/{name}.lean').read_text()
+                self.assertEqual(good.count(old), 1)
+                run(name, EX, good.replace(old, new), label)
+        folder = ROOT / 'tests/fixtures/runs'
+        with self.subTest('seat_zone, as before'):
+            log = run('seat_zone', folder, (folder / 'seat_zone.lean').read_text(), 'unconditional')
+            self.assertIn('tt: runs: the argument is not the input', log)
+        with self.subTest('valve_frame, not covered'):
+            log = run('valve_frame', folder, (folder / 'valve_frame.lean').read_text(), seconds='60')
+            self.assertIn('cut: values [', log)  # the value of the table was found, but the step to one number was not taken
+            self.assertNotIn('cut: one number below', log)
+
+    def test_cases_come_before_the_bounds_of_tables(self):
+        """`trim` and `dwell` (tests/fixtures/tables/steps.c) read a small table at the square of a small input. Linear arithmetic finds no bound of
+        such an index, and the split into the values of the input settles it. The bounds from the entries of tables must not come first: with
+        them `trim` stayed open, and `dwell` took several times the memory. A wrong constant is refused."""
+        def text(name, args, post):
+            return f"""import CC2Lean
+open CC2Lean
+namespace {name}
+def pre (i : In) : Bool := match i.scalars, i.regions with
+  | [{', '.join('_' for _ in args)}], [] => true
+  | _, _ => false
+def post (i : In) (o : Out) : Bool := match i.scalars, i.regions with
+  | [{', '.join(args)}], [] => {''.join(f'let {a} := ({a}.truncate 32).toNat; ' for a in args)}o.ret.toNat == {post}
+  | _, _ => false
+def contract : Contract := ⟨pre, post⟩
+theorem witness : ∃ i, contract.pre i = true := ⟨⟨[{', '.join('1' for _ in args)}], []⟩, by decide⟩
+end {name}
+"""
+        def run(name, args, post):
+            sig = json.dumps({'params': [{'kind': 'u32'} for _ in args], 'returns': 'u32'})
+            return self.run_tool(ROOT / f'tests/fixtures/tables/{name}.elf', sig, text(name, args, post), f'{name}.contract')
+        trim = 'if x < 45 then (y + 4294967296 - (9 * (x * x / 32) + 4) % 128 * 3) % 4294967296 else y'
+        with self.subTest('trim'):
+            row, out = run('trim', 'xy', trim)
+            self.assertEqual(row['label'], 'unconditional', out)
+        with self.subTest('trim, wrong for one input'):
+            row, out = run('trim', 'xy', trim.replace('* 3)', '* (if x = 44 then 2 else 3))'))
+            self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+        with self.subTest('dwell'):
+            row, out = run('dwell', 'x', 'if x < 66 then (List.range ((3 * (x * x / 64) + 2) % 14)).foldl (fun r i => (r * 5 % 4294967296) ^^^ i) 1 else 0')
+            self.assertEqual(row['label'], 'unconditional', out)
+            self.assertLess(row['peak_mb'], 2600, out)
 
     def test_failed_compile_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as t:

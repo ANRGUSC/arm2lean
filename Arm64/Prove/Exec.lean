@@ -2,6 +2,7 @@ import Arm64.Prove.Wire
 import Arm64.Prove.Start
 import Std.Data.HashMap
 import Std.Data.HashSet
+import Std.Sync.Mutex
 /-!
 The symbolic executor: a tactic that applies the rule of each instruction, keeps values in normal
 form, decides conditions with the facts in the context and splits the goal where it can't.
@@ -27,6 +28,10 @@ deriving instance ToExpr for Instr
 /-- Recursive definitions of the contract, if the precondition was opened with them as they stand (`a64_pre`). -/
 initialize foldedDefs : IO.Ref (Array Name) ← IO.mkRef #[]
 
+/-- The kernel's work of a run, one theorem after another in a task beside the search: an environment that holds the theorems of all paths
+that are done (`Chain.add` in `Main.lean`). -/
+abbrev Chain := Std.Mutex (Task (Except Exception Environment))
+
 structure Cx where
   image : Image
   imgE : Expr
@@ -35,6 +40,9 @@ structure Cx where
   maxSteps : Nat := 200000
   /-- the first error of a path, so that the others stop -/
   failed : IO.Ref (Option Exception)
+  /-- in a run with loop summaries: the kernel checks a path as soon as it is done. A run without summaries may still be given up, and
+  then its theorems would have been checked for nothing. -/
+  chain : Option Chain := none
 
 structure Site where
   i : Instr
@@ -64,6 +72,10 @@ structure ES where
   loops : Bool := false
   /-- in a trial run of a loop, which is thrown away: a side condition without a proof is left open instead of ending the run -/
   probing : Bool := false
+  /-- the step met a load from a table whose index has no bound by linear arithmetic: the words in the address -/
+  tabOpen : Option (Array Expr) := none
+  /-- the rules for long tables may prove such a load: only in a second attempt at a step, when no case split is left -/
+  tabLong : Bool := false
   /-- summarise loops with an unknown number of iterations -/
   summ : Bool := false
   /-- the goal is the start of an iteration that a summary asks for -/

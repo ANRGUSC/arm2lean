@@ -1,7 +1,8 @@
 import Arm64.Prove.Elems
 import Arm64.Prove.WalkTac
 import Arm64.Prove.RecordTac
-import Arm64.Prove.LoopLater
+import Arm64.Prove.LoopTac
+import Arm64.Prove.LoopCell
 import Arm64.Prove.Lists
 import Arm64.Prove.TruthTac
 /-! The tactic `prove_contract` for goals `MeetsContract image signature contract`. -/
@@ -564,6 +565,60 @@ def lengthWords : MetaM (Array Expr) := do
     for x in ← smallVars b do unless out.contains x do out := out.push x
   return out
 
+/-- Add the constants `ns` of `src`, and all that they need, to the environment of the chain. The kernel checks each of them there, in a task that
+follows the one before and that goes before new paths. A constant that `src` doesn't have comes from a path that ended earlier, so the chain has it already.
+After an error of the run the tasks that are left end at once. -/
+def Chain.add (c : Chain) (failed : IO.Ref (Option Exception)) (src : Environment) (ns : Array Name) : CoreM Unit := do
+  let opts ← getOptions
+  let act (env : Environment) : EIO Exception Environment := do
+    let kenv := env.checked.get
+    -- a constant comes after those that it uses
+    let mut new : Array ConstantInfo := #[]
+    let mut todo := ns.toList.map fun n => (n, none)
+    let mut seen : NameSet := {}
+    while !todo.isEmpty do
+      let (n, ready) :: rest := todo | break
+      todo := rest
+      if let some info := ready then
+        new := new.push info
+        continue
+      if seen.contains n then continue
+      seen := seen.insert n
+      if (kenv.find? n).isSome then continue
+      let some info := src.find? n | throw (.error .missing m!"unknown constant {n}")
+      todo := info.getUsedConstantsAsSet.foldl (fun l u => (u, none) :: l) ((n, some info) :: todo)
+    -- parts that these constants have in common are one object from here on: less to check and half as much to write
+    let vals := ShareCommon.shareCommon' (new.map fun i => (i.type, i.value? (allowOpaque := true)))
+    let mut env := env
+    for info in new, (ty, val?) in vals do
+      if let some ex ← failed.get then throw ex
+      let decl ← match info, val? with
+        | .thmInfo v, some val => pure (.thmDecl { v with type := ty, value := val })
+        | .defnInfo v, some val => pure (.defnDecl { v with type := ty, value := val })
+        | _, _ => throw (.error .missing m!"constant {info.name}")
+      match env.addDeclCore (Core.getMaxHeartbeats opts).toUSize (maxRecDepth.get opts).toUSize decl none with
+      | .ok e => env := e
+      | .error e => throw (.error .missing (e.toMessageData opts))
+    return env
+  c.atomically do
+    let t ← get
+    set (← (EIO.mapTask (t := t) (prio := .max) fun
+      | .ok env => act env
+      | .error e => throw e : BaseIO _))
+
+/-- Prove `g` by `act`, with the kernel's work in a chain beside it. This thread leaves out the kernel as the others do: what it proves goes the same
+way. At the end the environment is the one that the kernel has checked. If it has refused something, that is an error here, so the caller goes on
+as after any other failure of `act`. -/
+def withChain {α : Type} (failed : IO.Ref (Option Exception)) (g : MVarId) (act : Chain → MetaM α) : MetaM α := do
+  let c : Chain ← Std.Mutex.new (Task.pure (Except.ok (← getEnv)))
+  try
+    let r ← withOptions (fun o => o.setBool `debug.skipKernelTC true) (act c)
+    c.add failed (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants
+    match ← IO.wait (← c.atomically get) with
+    | .ok env => setEnv env; return r
+    | .error e => throw e
+  catch ex => failed.modify (·.or (some ex)); throw ex
+
 /-- Prove a goal as a theorem of its own. What was built on the way is given back to the memory, and the kernel starts with
 empty caches. -/
 def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
@@ -583,6 +638,7 @@ def isolated (g : MVarId) (act : MVarId → X Unit) : X Unit := do
   setEnv env
   -- the kernel checks the theorem in one of these tasks, which also holds its error if there is one
   modifyThe Core.State fun s => { s with snapshotTasks := tasks }
+  if let some c := (← read).chain then c.add (← read).failed env h.getUsedConstants
   -- what this path has learnt about loops is not for the next one, or the result would depend on which paths run in another thread
   modify fun s => { s with nat := nat, unroll := st.unroll, opens := st.opens, due := st.due, hopeless := st.hopeless, passed := st.passed, turns := st.turns, atHead := st.atHead, walkHead := st.walkHead }
   g.assign h
@@ -598,7 +654,7 @@ partial def adopt (srcs : Array Environment) (n : Name) : CoreM Unit := do
   | _ => throwError "constant {n}"
 
 /-- Prove `g` in a thread of its own. The result is the action that waits for the proof and assigns `g`. The thread leaves out the
-kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. -/
+kernel. Its theorems reach the main thread, however deep it was started, and `adopt` has the kernel check them there. In a run with a `Chain` they are there already. -/
 def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
   let cx ← read; let es ← get
   let mc ← readThe Meta.Context; let ms ← getThe Meta.State
@@ -614,6 +670,7 @@ def forked (g : MVarId) (act : MVarId → X Unit) : X (X Unit) := do
     let (h, envs) ← match ← IO.wait t with
       | .ok r => pure r
       | .error e => throw e
+    if (← read).chain.isSome then return ← g.assign h
     match (← get).envs with
     | some es => modify fun s => { s with envs := some (es ++ envs) }
     | none => for c in h.getUsedConstants do adopt envs c
@@ -670,7 +727,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
       let isIn (h e : Nat) : Bool := match a? with | some a => h ≤ a && a ≤ e | none => false
       if (← get).atHead then modify fun s => { s with atHead := false } else
         if let some (ih, h, e) ← insideLoop? g then
-          if a? == some h then return ← closeLoop g w ih
+          if a? == some h then return ← closeAny g w ih
           unless isIn h e do
             let (g, eq?) ← leaveLoop g w ih
             match eq? with
@@ -683,7 +740,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             if let some g ← startRecs g w a then
               modify fun s => { s with atHead := true }
               return ← runAll finish g
-          match ← startLoop g w a with
+          match ← startAny g w a with
           | .summary g =>
             modify fun s => { s with atHead := true }
             return ← runAll finish g
@@ -692,7 +749,7 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
             if let some (e, _) ← lastBranch? a then modify fun s => { s with unroll := (a, e) :: s.unroll }
           | .none => pure ()
     else if let (some _, some a) := ((← get).due, wordLit? w.pc) then
-      if ← summaryDue g w a then
+      if ← summaryDueAny g w a then
         dueFired.set true
         throwError "a loop with a summary"
     -- after a loop with a summary that was unrolled, a later one turns again and again (`LoopLater.lean`)
@@ -702,21 +759,23 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
     if let some a := wordLit? w.pc then discard <| site a
     let saved ← Meta.saveState
     let nst := (← get).steps; a64Log fun _ => return s!"{← IO.monoMsNow} pc {(wordLit? w.pc).getD 0} steps {nst}"
-    modify fun s => { s with want := none, fresh := #[], loops := true }
+    modify fun s => { s with want := none, fresh := #[], loops := true, tabOpen := none }
     let res : Except MessageData (Option (Array MVarId)) ← (try return .ok (← stepWP g w) catch ex => return .error ex.toMessageData)
     modify fun s => { s with loops := false }
+    let withFresh (new : Array MVarId) : X (Array MVarId) := do
+      let fresh := (← get).fresh
+      let mut new' := #[]
+      for g in new do
+        match fresh.find? (·.1 == g) with
+        | none => new' := new'.push g
+        | some (_, h) => if let some g ← absorb g h then new' := new'.push g
+      return new'
     let new ← match res with
       | .ok none => finish g; return
       | .ok (some new) =>
         -- a split before this step leaves the goal at the head
         modify fun s => { s with walkHead := false }
-        let fresh := (← get).fresh
-        let mut new' := #[]
-        for g in new do
-          match fresh.find? (·.1 == g) with
-          | none => new' := new'.push g
-          | some (_, h) => if let some g ← absorb g h then new' := new'.push g
-        pure new'
+        withFresh new
       | .error msg =>
         let st ← get
         saved.restore
@@ -733,8 +792,17 @@ partial def runAll (finish : MVarId → X Unit) (g : MVarId) : X Unit := do
           | some h => g.withContext do g.assign (← mkFalseElim (← g.getType) h)
                       return
           | none =>
-            let some new ← splitFor g (.vars (← g.withContext exponents)) | throwError "at {w.pc}: {msg}\n{← ppGoal g}"
-            pure new
+            if let some new ← splitFor g (.vars (← g.withContext exponents)) then pure new else
+              -- a load from a table at an index without a bound, and nothing to split: once more with the rules for long tables
+              let again ← if st.tabOpen.isNone then pure none else do
+                modify fun s => { s with want := none, fresh := #[], loops := true, tabLong := true }
+                let r ← (try stepWP g w catch _ => pure none)
+                modify fun s => { s with loops := false, tabLong := false }
+                pure r
+              let some new := again | do
+                saved.restore
+                throwError "at {w.pc}: {msg}\n{← ppGoal g}"
+              withFresh new
     if new.size != 1 then
       if let some a := wordLit? w.pc then
         let n := (← get).opens.getD a 0 + 1
@@ -782,7 +850,7 @@ end
 /-- Case split on the shape of the input, given by the parameters. -/
 elab "a64_shape" : tactic => do
   startEnv.set (some (← getEnv))
-  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater
+  codeCache.set {}; loopStat.set {}; asked.set {}; withSummaries.set false; resetLater; askedCell.set {}; cellRun.set false; cellOff.set false; cellUsed.set false
   let g ← getMainGoal
   let ty ← instantiateMVars (← g.getType)
   let (any, sig) ← match_expr ty with
@@ -1128,6 +1196,22 @@ partial def recAnswers (g : MVarId) (fuel : Nat := 24) : X (List (MVarId × Arra
     names := names.push n
   return [(g, names)]
 
+/-- The number of list cells in a term, up to `max`. -/
+partial def listCount (e : Expr) (max : Nat) : Nat := Id.run do
+  let mut n := 0
+  let mut todo := #[e]
+  while !todo.isEmpty && n < max do
+    let e := todo.back!; todo := todo.pop
+    match e with
+    | .app f a =>
+      if e.isAppOfArity ``List.cons 3 then n := n + 1
+      todo := (todo.push f).push a
+    | .lam _ _ b _ => todo := todo.push b
+    | .letE _ _ v b _ => todo := (todo.push v).push b
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return n
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -1139,6 +1223,11 @@ elab "a64_post" : tactic => do
   let v ← getConstInfoDefn cE.constName!
   let defs ← ownDefs v.value.getAppArgs[1]!.constName!
   let ids := (#[cE.constName!] ++ defs).map fun n => mkIdent n
+  -- lists with 256 elements or more in all, in the contract's own definitions
+  let cells ← defs.foldlM (init := 0) fun k n => do
+    let some v := (← getConstInfo n).value? | return k
+    return k + listCount v 256
+  let longList := cells ≥ 256
   -- explicit outputs
   let ((outs, ho), (ret, hr), hs) ← g.withContext do
     let hE ← findOk w.E
@@ -1222,7 +1311,16 @@ elab "a64_post" : tactic => do
         let hyps ← hyps.filterM fun h => do isProp (← inferType h)
         match ← boundsDecide (← instantiateMVars (← g.getType)) hyps with
         | some (true, h) => g.assign h; return true
-        | _ => return false : MetaM Bool) then continue
+        | _ =>
+          -- the same for the numbers inside a result that is not a condition itself, as a list of bytes
+          -- only for a contract with a long list: unfolding that list into one term is what the old way would do next
+          unless longList do return false
+          let ty ← instantiateMVars (← g.getType)
+          if let some h ← withDeep (decidedCases ty hyps (boundsProve · hyps)) then g.assign h; return true
+          -- a value from a table at an index of many bits, and a number that the contract computes: equal, then one small number
+          if let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small))) then g.assign h; return true
+          let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small)) (nats := true)) | return false
+          g.assign h; return true : MetaM Bool) then continue
     let simpPost : TacticM Unit := do evalTactic (← postSimp ids)
     let simpAt (h : Option Term) : TacticM Unit := do
       let some h := h | return
@@ -2157,6 +2255,8 @@ inductive RunMode where
 def startNote : String := "start data was read as unknown bytes: the run with loop summaries is left to a later attempt"
 
 def a64Run (mode : RunMode) : TacticM Unit := do
+  -- a loop that follows links needs what the loops before it have stored for any number of iterations
+  let mode := if (← foldedDefs.get).isEmpty then mode else .summaries
   let g ← getMainGoal
   let some w := wp? (noMData (← instantiateMVars (← g.getType))) | throwError "not a WP goal"
   g.withContext do
@@ -2190,21 +2290,25 @@ def a64Run (mode : RunMode) : TacticM Unit := do
     let saved ← Meta.saveState
     let anyData := ((← getLCtx).findFromUserName? `fD).isSome
     let again ← IO.mkRef (none : Option Nat)
+    let run (cx : Cx) (s : ES) : TacticM (Unit × ES) := do
+      let act (cx : Cx) : MetaM (Unit × ES) := ((runAll finish g).run cx).run s
+      if s.summ then withChain cx.failed g fun c => act { cx with chain := some c } else act cx
+    let failed ← IO.mkRef cx.failed
     -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
     let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
       a64Log fun _ => return s!"{note}, since: {← ex.toMessageData.toString}"
-      cx.failed.modify (·.or (some ex))
+      (← failed.get).modify (·.or (some ex))
       withSummaries.set s.summ
+      -- summaries of the run that failed are not in the proof
+      loopStat.modify fun s => { s with used := [] }
       saved.restore
       let cx ← unsafe mkCx imgE
-      ((runAll finish g).run cx).run s
+      failed.set cx.failed
+      run cx s
     -- the run as it was before the rule for later loops (`LoopLater.lean`)
     let unrollAll := restart "without loop summaries and without the rule for later loops"
-    -- a loop that follows links needs what the loops before it have stored for any number of iterations
-    let mode := if (← foldedDefs.get).isEmpty then mode else .summaries
-    if mode == .summaries then withSummaries.set true
-    let (_, st) ← if mode == .summaries then ((runAll finish g).run cx).run { summ := true } else
-     try ((runAll finish g).run cx).run {} catch ex => do
+    -- what follows a first run that failed with `ex`
+    let next (ex : Exception) : TacticM (Unit × ES) := do
       -- an unknown number of iterations may be what is in the way: once more with loop summaries
       unless ← (anyLoop.run cx).run' {} do throw ex
       let summaries (ex : Exception) : TacticM (Unit × ES) := do
@@ -2226,8 +2330,22 @@ def a64Run (mode : RunMode) : TacticM Unit := do
           -- Only the rule for later loops asked for summaries, and they did not work: unroll as before that rule.
           unless ← laterFired.get do throw ex
           unrollAll ex { noLater := true }
+    -- Everything that comes before may have used a counter in memory (`LoopCell.lean`). If it did and failed, the goal may be one that only
+    -- known counts settle: then all runs that there were before that shape follow, without it.
+    let without (ex : Exception) : TacticM (Unit × ES) := do
+      unless (← cellRun.get) || (← cellUsed.get) do throw ex
+      cellOff.set true
+      asked.set {}; resetLater
+      let s : ES := { summ := mode == .summaries }
+      try restart "without counters in memory" ex s catch ex =>
+        if s.summ then throw ex else next ex
+    let (_, st) ← if mode == .summaries then do
+        withSummaries.set true
+        try run cx { summ := true } catch ex => without ex
+      else
+        try run cx {} catch ex => do try next ex catch ex => without ex
     let ls ← loopStat.get
-    -- summaries of a run that failed are not in the proof, and a run that unrolls has none
+    -- a run that unrolls has none
     let used := if st.summ then ls.used.length else 0
     logInfo m!"loops: {used} summaries, {ls.trials} trial runs, at most {ls.opens} open conditions at one branch of a path"
     -- for a caller that wants to know how long the same run would take for another claim
