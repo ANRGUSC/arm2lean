@@ -175,6 +175,8 @@ theorem mask_bit {w : Nat} {x m m' : BitVec w} (i : Nat) (hi : i < w) (h : m = m
     · simp [hij]; simpa using hb
 theorem mask_done {w : Nat} {x : BitVec w} : (x &&& 0#w = 0#w) ↔ True := by simp
 
+theorem nonzero {w : Nat} {x : BitVec w} (h : 1 ≤ x.toNat) : ¬ x = 0#w := by rintro rfl; simp at h
+
 /-- Facts that a few bits of a word are all 0, or not, as facts about these bits of its number: a contract asks for one bit at a time. -/
 def maskFacts : MetaM (Array (Expr × Expr)) := do
   let mut out := #[]
@@ -183,6 +185,12 @@ def maskFacts : MetaM (Array (Expr × Expr)) := do
     if d.isImplementationDetail then continue
     let mut ty ← instantiateMVars d.type
     let mut fact := d.toExpr
+    -- "not 0" is kept as a bound
+    if let (``LE.le, #[_, _, one, n]) := ty.getAppFnArgs then
+      if natLit? one == some 1 && n.isAppOfArity ``BitVec.toNat 2 then
+        let some w ← Rounds.width? n.appArg! | continue
+        fact := mkApp3 (mkConst ``nonzero) (mkNatLit w) n.appArg! fact
+        ty := mkNot (← mkEq n.appArg! (litW w 0))
     let some (_, a0, b) := (ty.not?.getD ty).eq? | continue
     let mut a := a0
     -- the test may be of a name for the masked word
@@ -242,6 +250,13 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
         | (.no h, _) => return some (false, h)
         | _ => return none
       if let some r ← ask c then return some r
+      let masks ← maskFacts
+      let asked (c : Expr) : MetaM (Option (Bool × Expr)) := do
+        if masks.isEmpty then return none
+        withLocalDeclsD (masks.map fun (t, _) => (`hmask, fun _ => pure t)) fun hs => do
+          let some (b, h) ← ask c | return none
+          return some (b, (← instantiateMVars h).replaceFVars hs (masks.map (·.2)))
+      if let some r ← asked c then return some r
       -- the code may have tested what a name stands for, before it had the name
       let mut c' := c
       let mut pr ← mkEqRefl c
@@ -250,13 +265,10 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
         let f ← mkLambdaFVars #[x] c'
         c' := (mkApp f v).headBeta
         pr ← mkEqTrans pr (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h))
-      let r ← if c' == c then pure none else ask c'
-      let r ← if r.isSome then pure r else do
-        let masks ← maskFacts
-        if masks.isEmpty then return none
-        withLocalDeclsD (masks.map fun (t, _) => (`hmask, fun _ => pure t)) fun hs => do
-          let some (b, h) ← ask c' | return none
-          return some (b, (← instantiateMVars h).replaceFVars hs (masks.map (·.2)))
+      if c' == c then return none
+      let r ← match ← ask c' with
+        | some r => pure (some r)
+        | none => asked c'
       let some (b, h) := r | return none
       return some (b, ← mkEqTrans (mkExpectedPropHint pr (← mkEq c c')) h)
     prove := fun p => do
