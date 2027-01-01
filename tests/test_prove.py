@@ -1,5 +1,5 @@
 """The proof tool: a theorem about no input doesn't count, limits are enforced, the image is compared with the ELF."""
-import hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, unittest
+import hashlib, json, os, pathlib, re, shutil, struct, subprocess, sys, tempfile, time, unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -542,6 +542,102 @@ run_meta tryChain [(`c1, mkConst ``False, mkConst ``True.intro), (`c2, mkConst `
         self.assertNotEqual(wrong, text)
         row, out = self.run_tool(EX / 'elf/note_bytes.elf', sig, wrong, 'note_bytes.contract')
         self.assertIn(row['label'], ('contradicted', 'inconclusive'), out)
+
+    LIMIT, BY = 'recursive precondition and a loop: this proof has a limit', 'proved by rounds'
+
+    def example(self, name, text=None, first=None, rounds=None):
+        """The row and the messages of an example, with other seconds for the first try and for the run by rounds if they are given."""
+        was = core.FIRST_S, core.ROUNDS_S
+        core.FIRST_S, core.ROUNDS_S = first or was[0], rounds or was[1]
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                t = self.prepared(t, name, text)
+                row, log, _ = core.decide(t, 'Proof.Image', 'Proof.Contract', f'{name}.contract', self.before, data=False)
+                return row, log
+        finally:
+            core.FIRST_S, core.ROUNDS_S = was
+
+    def prepared(self, t, name, text):
+        t = pathlib.Path(t)
+        (t / 'c.lean').write_text(text or (EX / f'contracts/{name}.lean').read_text())
+        _, self.before = core.prepare(t, EX / f'elf/{name}.elf', json.loads((EX / f'contracts/{name}.json').read_text()), t / 'c.lean', 'Proof.Image', 'Proof.Contract')
+        return t
+
+    def by_rounds(self, name, text=None):
+        """The theorem of an example by rounds alone: whether Lean accepts it, and its messages."""
+        with tempfile.TemporaryDirectory() as t:
+            t = self.prepared(t, name, text)
+            thm = core.theorem('Proof.Image', 'Proof.Contract', f'{name}.contract', tactic='prove_contract_rounds')
+            out, _, _, why = core.compile_module(t, 'Proof.Image_meets', thm, 200)
+            self.assertIn(why, (None, 'error'), out)
+            return why is None, out
+
+    def recursive(self, name, at, into='pre'):
+        """The contract of an example with a recursive definition that says nothing new, in front of `at`."""
+        text = (EX / f'contracts/{name}.lean').read_text()
+        new = text.replace('def pre ', 'def down : Nat → Bool\n  | 0 => true\n  | n + 1 => down n\ndef pre ').replace(at, f'down 2 && {at}', 1)
+        self.assertEqual(new.count('down'), 3)
+        return new
+
+    def test_rounds(self):
+        """The run by rounds is for a recursive precondition and a loop, and nothing else, and it comes after the proof without rounds.
+        Only a function of this kind has a limit for the proof without rounds: `a64Go` sets it, and writes this message first."""
+        for name in ('first_used', 'halvings', 'low_ones', 'ctl_peel', 'ctl_coins'):
+            with self.subTest('of this kind, and proved without rounds', name=name):
+                row, out = self.example(name)
+                self.assertEqual((row['label'], self.LIMIT in out, self.BY in out), ('unconditional', True, False), out)
+        for name in ('sum8', 'find_first', 'spread_bytes'):  # unrolled, by a summary, and with three runs
+            with self.subTest('a loop, but no recursion: no limit', name=name):
+                row, out = self.example(name)
+                self.assertEqual((row['label'], self.LIMIT in out, self.BY in out), ('unconditional', False, False), out)
+        with self.subTest('recursion in the postcondition only: no limit'):
+            row, out = self.example('sum8', self.recursive('sum8', 'o.ret.toNat == '))
+            self.assertEqual((row['label'], self.LIMIT in out), ('unconditional', False), out)
+        with self.subTest('recursion, but no loop: no limit'):
+            row, out = self.example('clamp_u32', self.recursive('clamp_u32', 'lo.toNat ≤ hi.toNat'))
+            self.assertEqual((row['label'], self.LIMIT in out), ('unconditional', False), out)
+
+    def test_rounds_alone(self):
+        """The independent examples, by rounds alone: a branch in the round that became `csel`, bit operations and a test by a mask, a counter in
+        memory, a sign test after an addition that sets the flags, and a result that counts the rounds."""
+        for name in ('tile_square', 'scarf_rows', 'pond_days', 'ball_drop', 'echo_count'):
+            with self.subTest(name=name):
+                ok, out = self.by_rounds(name)
+                self.assertTrue(ok and self.BY in out and 'sorryAx' not in out, out)
+
+    def test_limit_before_rounds(self):
+        """The proof without rounds ends at its limit wherever it is. In `ball_drop` that is Lean's linear arithmetic, which never looks at an
+        interrupt: with one, the first try took 250 seconds instead of 40."""
+        began = time.time()
+        row, out = self.example('ball_drop', first=15)
+        self.assertEqual(row['label'], 'unconditional', out)
+        self.assertIn(core.ROUNDS_NEXT + ': this proof has reached its limit', out)
+        self.assertGreater(row['rounds_seconds'], 0)
+        self.assertLess(row['seconds'], 15 + 60)
+        self.assertLess(time.time() - began, 15 + 120)
+
+    def test_rounds_give_way(self):
+        """Of this kind, but the time without rounds is too short, and rounds do not prove it: then the proof without rounds runs again, without that
+        limit, and proves it. `relay_bytes` needs its loop summaries; three seconds are not enough for them, and rounds have five."""
+        row, out = self.example('relay_bytes', self.recursive('relay_bytes', 'decide (len.toNat ≤ 48)'), first=3, rounds=5)
+        self.assertEqual((row['label'], 'rounds_seconds' in row, self.BY in out), ('unconditional', True, False), out)
+        self.assertIn(core.ROUNDS_NEXT + ': this proof has reached its limit', out)
+        self.assertRegex(out, r'loops: 2 summaries')
+
+    def test_rounds_refuse(self):
+        """Wrong contracts, by rounds alone (`prove_contract_rounds`). The first two were given with the examples, as contracts that no tool may prove."""
+        tile, pond, ball = ((EX / f'contracts/{n}.lean').read_text() for n in ('tile_square', 'pond_days', 'ball_drop'))
+        for what, name, text, old, new in (
+                ('one round more than the postcondition looks ahead', 'tile_square', tile, '=> stops 10', '=> stops 11'),
+                ('the state one round too late', 'pond_days', pond, 'let f := final rain.toNat 6 (level.toNat, le days)', 'let f := step rain.toNat (final rain.toNat 6 (level.toNat, le days))'),
+                ('one round more than the postcondition looks ahead', 'ball_drop', ball, '=> stops 7', '=> stops 8'),
+                ('another constant in the step', 'ball_drop', ball, 's.1 + s.2 + 2 ^ 32 - 10', 's.1 + s.2 + 2 ^ 32 - 11'),
+                ('another test', 'pond_days', pond, 's.1 < 5000000000', 's.1 < 5000000001')):
+            with self.subTest(what, name=name):
+                wrong = text.replace(old, new)
+                self.assertNotEqual(wrong, text)
+                ok, out = self.by_rounds(name, wrong)
+                self.assertEqual((ok, 'error:' in out), (False, True), out)
 
     def test_tables_at_a_long_index(self):
         """`shade_of` reads a table of 16384 entries and is proved block by block (it is one of the examples). The same claim is refused when it

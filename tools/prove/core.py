@@ -20,7 +20,9 @@ def signature(sig, stack=8192):
     return f"\ndef signature : Signature where\n  params := [{', '.join(ps)}]\n  result := {res}\n  stack := {stack}\n"
 
 
-def theorem(mod, contract_mod, contract, name='meets', claim='MeetsContract', tactic='prove_contract'):
+def theorem(mod, contract_mod, contract, name='meets', claim='MeetsContract', tactic='prove_contract', limit=0):
+    """`limit`: seconds for a function that the run by rounds may help (`a64.limit`); any other has none."""
+    limited_ = f'set_option a64.limit {limit} in\n' if limit else ''
     return f"""import Arm64.Prove
 import {mod}
 import {contract_mod}
@@ -30,7 +32,7 @@ open Arm64.Machine
 
 set_option maxHeartbeats 0 in
 set_option maxRecDepth 100000 in
-theorem {name} : {claim} image signature {contract} := by {tactic}
+{limited_}theorem {name} : {claim} image signature {contract} := by {tactic}
 
 end {mod}
 #print axioms {mod}.{name}
@@ -254,6 +256,11 @@ EMPTY = 'proved, but no allowed input is known, so the theorem might be empty'
 PUT_OFF = 'the run with loop summaries is left to a later attempt'
 
 
+# A proof without rounds of a function with a recursive precondition and a loop, and only of such a one, ends after FIRST_S seconds or at 3000 MB. Its
+# messages then hold this (Arm64/Prove/RoundsTac.lean, `roundsNote`), and the run by rounds follows in a process of its own, for ROUNDS_S seconds.
+ROUNDS_NEXT, FIRST_S, ROUNDS_S = 'the run by rounds is next', 40, 90
+
+
 REFUSED = 'the separate check refuses the proof'
 GLOBALS = 'start values of globals'
 OUTSIDE = 'a reached range holds bytes outside the writable sections'
@@ -293,6 +300,21 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
         log.append(o)
         return got
 
+    def proof(name, claim, tactic):
+        """One claim. For a function that the run by rounds may help: the tactic with a limit, then rounds, then, if the first try was ended at its
+        limit, the tactic again with the time that is left. For every other function: the tactic."""
+        left = lambda: end - time.time() - keep
+        text = lambda *a: theorem(mod, contract_mod, contract, 'meets', claim, *a)
+        first = attempt(name, text(tactic, FIRST_S), left())
+        if first[0] or ROUNDS_NEXT not in first[2]:
+            return first
+        was = row['seconds']
+        second = attempt(name, text('prove_contract_rounds'), min(ROUNDS_S, left()))
+        row['rounds_seconds'] = round(row.get('rounds_seconds', 0) + row['seconds'] - was, 1)
+        if second[0] or 'has failed' in first[2].split(ROUNDS_NEXT)[1]:
+            return second if second[0] else first
+        return attempt(name, text(tactic), left())
+
     keep = min(15, seconds // 5)  # for the witness or the search for a counterexample
     open_ = None
     if not given:
@@ -301,7 +323,7 @@ def decide(out, mod, contract_mod, contract, before, seconds=LIMIT_S, call=None,
             # only an attempt that is followed by another one may put its summaries off
             tactic = 'prove_contract_early' if name == 'meets_any' else 'prove_contract'
             was, had = row['seconds'], put_off
-            t, why, o = attempt(name, theorem(mod, contract_mod, contract, 'meets', claim, tactic), end - time.time() - keep)
+            t, why, o = proof(name, claim, tactic)
             put_off = name == 'meets_any' and not t and PUT_OFF in o
             # how long the run with summaries took for this claim, if an earlier attempt has put off the same run for the stronger one
             m = re.search(r'the run with loop summaries started after (\d+) ms', o) if had and t else None

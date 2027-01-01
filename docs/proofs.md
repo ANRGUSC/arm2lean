@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 34 example functions
+python3 examples/functions/run.py                    # all 44 example functions
 ```
 
 ## How it works
@@ -180,6 +180,23 @@ python3 examples/functions/run.py                    # all 34 example functions
    a conditional value such as a sign extension (`ub_ite`), an index that the compiler wrote with `or` as the sum it is (`or_eq_sum`), and a table whose last block is only partly in the image.
    Examples: `tier_small` (300 runs, a bit field of a record, runs looked for from the end), `tier_staged` (1500 runs, two stages), `layer_weight` (400 runs, a number computed from the value and stored in a region), `stop_fare`
    (a signed field of a record as the index of the next table, no list).
+14. `Rounds.lean`, `RoundsTac.lean`: contracts that walk through rounds. Such a contract says by a recursive definition what a loop does (a state, a step, a test
+   whether to go on), and its precondition often is the only place that bounds the number of rounds. Unfolded, all rounds are one nested term. As a fact for linear
+   arithmetic that term alone used up the memory limit, at the first condition the code asked. The run by rounds keeps the precondition folded and evaluates the contract from the
+   outside in, as far as a path has come: a conditional between cases, or an `or` in front of later rounds, is decided by the facts of the path or stays whole, so later rounds are never
+   unfolded. At the head of a loop and before each branch, every computed value gets a name, in registers and in memory, so a round is written with the names of the round before. A number that
+   the contract computes is replaced by the word of the code with the same value on eight made-up inputs. That is a guess; it is proved as a closed theorem about one round (`∀ h v n, n = h + v + c → (h + v + c) % 2 ^ 32 = n`),
+   which later rounds use again where they have the same form. A condition that only selects a value (a carry, `csel`) stays a value, so there is one path for each number of rounds.
+   Before each branch the premise is evaluated as far as the facts go. When it speaks of no later round any more, it is a fact like any other and says how the last test ends, or it is `False`.
+   At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only. A test of up to eight bits by a mask and a contract that asks for these bits one at a time are
+   read as the same facts. `Rounds.lean` knows nothing of the machine.
+   This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. `tools/prove` first tries such a
+   function like every other, but that process ends after 40 s, at 3000 MB, or as soon as the proof fails (`a64.limit`). If there is no proof then, the run by rounds follows in a process of its own, for 90 s (`prove_contract_rounds`).
+   If that gives none and the first try was ended by its limit, the function is tried like every other again, in the time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). Separate
+   processes, because Lean's linear arithmetic never looks at an interrupt and a stopped run would keep its memory. The messages say which way it went, and the row has the seconds of the run by rounds as `rounds_seconds`. All
+   other functions have no such limit and run as before. Without `tools/prove`, the tactic `prove_contract` has no limit and doesn't try rounds. Examples: `tile_square`, `scarf_rows`, `pond_days`, `ball_drop`, `echo_count` (by rounds), `ctl_peel`, `ctl_coins`, `first_used`, `halvings`,
+   `low_ones` (same kind, proved without).
+
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -232,6 +249,12 @@ inputs written by hand; like the contracts it is not in this repository.
   from the input. `tests/fixtures/runs/valve_frame` has both and is a test that expects `inconclusive`.
 - The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
   other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
+- A contract that walks through rounds: the numbers that it computes must be values of words that the code holds (up to 64 bits). A state of 128 bits that the contract
+  keeps as one number is not split into two words. A condition is decided by the facts about the names in it and, if that is not enough, by what these names stand for, one step back and no further.
+  A round with branches of its own multiplies the paths, unless the compiler made them `csel`.
+  At most 64 rounds. What the order costs a function with a recursive precondition and a loop: if rounds don't prove it and it needs more than 40 s without them, up to 130 s are gone
+  before that proof starts again, so one of more than about 155 s is lost.
+  If the image has writable data, the claim for any start data and the claim with the start data each take these steps, and what is put off to a last attempt gets what is left.
 - Linked data in a region (trees, reference counts) is only followed as far as the facts give literal offsets.
 - Atomics: `LDAR`, `STLR`, and `STXR` to the address of the load-exclusive before it. The address must be shown to be a multiple of the
   size, and the call contract promises no alignment for a region, so there only byte accesses work. No rule for `LDXP` and `STXP`.

@@ -71,3 +71,75 @@ uint32_t dim_lamp(volatile uint8_t *lamp, uint8_t night) {
   do { ms += 20; lamp[2] = lamp[2] - 1; } while (lamp[2] != night);
   return ms;
 }
+/* loops under a precondition that is recursive too, short enough to be unrolled: the first of 4 bytes that is not 0; how often x is halved until it is
+   at most 5; ones at the low end of a byte */
+uint32_t first_used(const uint8_t *p) { uint32_t k = 0; while (!p[k]) k++; return p[k]; }
+uint32_t halvings(uint32_t x) { uint32_t k = 0; while (x > 5) { x >>= 1; k++; } return k; }
+uint32_t low_ones(uint8_t x) { uint32_t k = 0; while (x & 1) { x >>= 1; k++; } return k; }
+
+/* rounds that only the precondition bounds. The next seven functions and their contracts in words were written by an author who had a general
+   description of the rule only; the last two are controls that need no such rule */
+/* Tiling: cut the largest square off a w by h floor until a square is left. */
+uint32_t tile_square(uint32_t w, uint32_t h)
+{
+    while (w != h) {
+        if (w > h)
+            w -= h;
+        else
+            h -= w;
+    }
+    return w;
+}
+/* Knitting: each row's stitch is the xor of its two neighbours in the row
+   below; stop at the first row whose pattern touches an edge of the scarf. */
+uint64_t scarf_rows(uint64_t row)
+{
+    while ((row & 0x8000000000000001ull) == 0)
+        row = (row << 1) ^ (row >> 1);
+    return row;
+}
+/* Garden pond, in microlitres: each day an eighth is lost and rain is added;
+   count the days in *days until the level is below 5000 litres. */
+uint64_t pond_days(uint64_t level, uint32_t rain, uint32_t *days)
+{
+    while (level >= 5000000000ull) {
+        level = level - (level >> 3) + rain;
+        *days += 1u;
+    }
+    return level;
+}
+/* Ball over a cliff edge: height h and upward speed v, both two's complement;
+   return the speed at the first tick where the height is negative. */
+uint32_t ball_drop(uint32_t h, uint32_t v)
+{
+    while ((h >> 31) == 0) {
+        v -= 10u;
+        h += v;
+    }
+    return v;
+}
+/* Cave echo: loudness is scaled by gain/256 at each return; count the
+   returns until the loudness is below the hearing floor. */
+uint32_t echo_count(uint32_t loud, uint32_t gain, uint32_t floor_)
+{
+    uint32_t n = 0;
+    while (loud >= floor_) {
+        loud = (loud * gain) >> 8;
+        n++;
+    }
+    return n;
+}
+/* Control: peel set bits off the low end. */
+uint32_t ctl_peel(uint32_t x)
+{
+    while (x & 1u)
+        x >>= 1;
+    return x;
+}
+/* Control: put 5-cent coins in a meter until the price is covered. */
+uint32_t ctl_coins(uint32_t paid, uint32_t price)
+{
+    while (paid < price)
+        paid += 5u;
+    return paid;
+}

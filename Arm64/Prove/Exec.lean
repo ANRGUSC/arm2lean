@@ -90,6 +90,10 @@ structure ES where
   turns : Std.HashMap Nat Nat := {}
   /-- the run that goes on unrolling whatever comes after a loop that was unrolled, as before the rule of `LoopLater.lean` -/
   noLater : Bool := false
+  /-- the run by rounds (`Rounds.lean`): names at the heads of loops, and a condition that only selects a value stays open -/
+  rounds : Bool := false
+  /-- how often this path came to the head of each loop in the run by rounds -/
+  arrivals : Std.HashMap Nat Nat := {}
   nat : Std.HashMap FVarId (Expr × Array FVarId) := {}
   /-- in a thread of its own: the environments of the threads that it started and that are done -/
   envs : Option (Array Environment) := none
