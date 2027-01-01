@@ -1601,7 +1601,7 @@ where
     for (t, j) in flds.zipIdx do
       let #[d, sz', v] := t.getAppArgs | throwError "field"
       unless sz' == sz do continue
-      let some i := valueIndex (natAdd o d) off s | continue
+      let some i := valueIndex (match natLit? d with | some k => nAdd o k | none => natAdd o d) off s | continue
       let some hn ← omegaProve (leE (nAdd (wordNat i) 1) n) | continue
       let some ho ← omegaProve (natEq off (natAdd (natAdd o (natMul s (wordNat i))) d)) | continue
       let hk := mkExpectedPropHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (← mkAppM ``getElem? #[F, mkNatLit j]) (← mkAppM ``Option.some #[t]))
