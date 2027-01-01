@@ -529,6 +529,42 @@ end veil
             rc, row, out = run(ROOT / 'tests/fixtures/tables/shade_past_end.elf', past, 'shade_past_end')
             self.assertEqual((rc, row['label']), (1, 'inconclusive'), out)
 
+    def test_sorted_runs(self):
+        """`tier_small` and `layer_weight` state their result by a sorted list of runs (both are examples and prove). A list with one wrong value, one start
+        that is off by one, or a wrong result outside the list is refused; the list stays sorted each time, so it is the comparison with the table that refuses.
+        `valve_frame` has a true contract that the rule doesn't cover (docs/proofs.md, Limits): one entry for eight inputs, and bytes that also hold input bits.
+        The steps after that take longer than any limit, so the trace says how far the rule for runs came. `seat_zone` proved before there was
+        that rule and still does: its runs count rows, two seats each, so the rule refuses and each run is a comparison as before."""
+        def run(name, folder, text, label='inconclusive', seconds='300'):
+            with tempfile.TemporaryDirectory() as t:
+                c = pathlib.Path(t) / 'c.lean'
+                c.write_text(text)
+                elf = (EX / 'elf' if folder == EX else folder) / f'{name}.elf'
+                sig = (EX / 'contracts' if folder == EX else folder) / f'{name}.json'
+                r = subprocess.run([sys.executable, '-m', 'tools.prove', '--elf', elf, '--signature', sig, '--contract', c,
+                                    '--name', f'{name}.contract', '--out', t, '--seconds', seconds], cwd=ROOT, capture_output=True, text=True,
+                                   env={**os.environ, 'A64LOG': f'{t}/log'})
+                last = r.stdout.strip().split('\n')[-1]
+                self.assertEqual(r.returncode == 0, label == 'unconditional', r.stdout + r.stderr)
+                self.assertEqual(json.loads(last[:last.rindex('}') + 1])['label'], label, r.stdout + r.stderr)
+                return (pathlib.Path(t) / 'log').read_text()
+        # an input beyond the list is one that the search for counterexamples tries
+        for name, what, old, new, label in [('tier_small', 'a value', '(18706, 6)', '(18706, 7)', 'inconclusive'),
+                                            ('tier_small', 'a start', '(14291, 0)', '(14292, 0)', 'inconclusive'),
+                                            ('layer_weight', 'outside', 'else 2 ^ 32 - 1', 'else 2 ^ 32 - 2', 'contradicted')]:
+            with self.subTest(name, wrong=what):
+                good = (EX / f'contracts/{name}.lean').read_text()
+                self.assertEqual(good.count(old), 1)
+                run(name, EX, good.replace(old, new), label)
+        folder = ROOT / 'tests/fixtures/runs'
+        with self.subTest('seat_zone, as before'):
+            log = run('seat_zone', folder, (folder / 'seat_zone.lean').read_text(), 'unconditional')
+            self.assertIn('tt: runs: the argument is not the input', log)
+        with self.subTest('valve_frame, not covered'):
+            log = run('valve_frame', folder, (folder / 'valve_frame.lean').read_text(), seconds='60')
+            self.assertIn('cut: values [', log)  # the value of the table was found, but the step to one number was not taken
+            self.assertNotIn('cut: one number below', log)
+
     def test_cases_come_before_the_bounds_of_tables(self):
         """`trim` and `dwell` (tests/fixtures/tables/steps.c) read a small table at the square of a small input. Linear arithmetic finds no bound of
         such an index, and the split into the values of the input settles it. The bounds from the entries of tables must not come first: with
