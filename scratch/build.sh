@@ -8,6 +8,6 @@ for n in "$@"; do
   export A64LOG=$PWD/$n.log; rm -f $A64LOG
   python3 -m tools.prove --elf $d/elf/$n.elf --signature $d/contracts/$n.json --contract $d/contracts/$n.lean --name $n.contract --out out/$n > "$ADHOC_OUT/$n.txt" 2>&1
   grep -aE "rounds|loops:" out/$n/Proof/Image_meets.out >> "$ADHOC_OUT/$n.txt"
-  (head -c 300000 $A64LOG; echo; echo ======; tail -c 300000 $A64LOG) > "$ADHOC_OUT/$n.log"
+  (head -c 60000 $A64LOG) > "$ADHOC_OUT/$n.log"
 done
 exit 0
