@@ -544,11 +544,18 @@ def Chain.add (c : Chain) (failed : IO.Ref (Option Exception)) (src : Environmen
       | .ok env => act env
       | .error e => throw e : BaseIO _))
 
-/-- The environment with all that was added, once the kernel has checked it. An error if it has refused something. -/
-def Chain.wait (c : Chain) : CoreM Environment := do
-  match ← IO.wait (← c.atomically get) with
-  | .ok env => return env
-  | .error e => throw e
+/-- Prove `g` by `act`, with the kernel's work in a chain beside it. This thread leaves out the kernel as the others do: what it proves goes the same
+way. At the end the environment is the one that the kernel has checked. If it has refused something, that is an error here, so the caller goes on
+as after any other failure of `act`. -/
+def withChain {α : Type} (failed : IO.Ref (Option Exception)) (g : MVarId) (act : Chain → MetaM α) : MetaM α := do
+  let c : Chain ← Std.Mutex.new (Task.pure (Except.ok (← getEnv)))
+  try
+    let r ← withOptions (fun o => o.setBool `debug.skipKernelTC true) (act c)
+    c.add failed (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants
+    match ← IO.wait (← c.atomically get) with
+    | .ok env => setEnv env; return r
+    | .error e => throw e
+  catch ex => failed.modify (·.or (some ex)); throw ex
 
 /-- Prove a goal as a theorem of its own. What was built on the way is given back to the memory, and the kernel starts with
 empty caches. -/
@@ -2042,21 +2049,9 @@ def a64Run (mode : RunMode) : TacticM Unit := do
     let saved ← Meta.saveState
     let anyData := ((← getLCtx).findFromUserName? `fD).isSome
     let again ← IO.mkRef (none : Option Nat)
-    -- the environment with all that a run with summaries has proved so far
-    let chain ← IO.mkRef (none : Option Chain)
     let run (cx : Cx) (s : ES) : TacticM (Unit × ES) := do
-      unless s.summ do
-        chain.set none
-        return ← ((runAll finish g).run cx).run s
-      let c ← Std.Mutex.new (Task.pure (Except.ok (← getEnv)))
-      chain.set (some c)
-      let cx := { cx with chain := some c }
-      -- this thread leaves out the kernel as the others do: what it proves goes the same way
-      try withOptions (fun o => o.setBool `debug.skipKernelTC true) do
-        let r ← ((runAll finish g).run cx).run s
-        Chain.add c cx.failed (← getEnv) (← instantiateMVars (mkMVar g)).getUsedConstants
-        return r
-      catch ex => cx.failed.modify (·.or (some ex)); throw ex
+      let act (cx : Cx) : MetaM (Unit × ES) := ((runAll finish g).run cx).run s
+      if s.summ then withChain cx.failed g fun c => act { cx with chain := some c } else act cx
     let failed ← IO.mkRef cx.failed
     -- from the start once more, after a run that failed with `ex`; the threads of that run stop at their next step
     let restart (note : String) (ex : Exception) (s : ES) : TacticM (Unit × ES) := do
@@ -2107,9 +2102,7 @@ def a64Run (mode : RunMode) : TacticM Unit := do
         withSummaries.set true
         try run cx { summ := true } catch ex => without ex
       else
-        try ((runAll finish g).run cx).run {} catch ex => do try next ex catch ex => without ex
-    -- from here on everything is in the environment that the kernel has checked
-    if let some c ← chain.get then setEnv (← c.wait)
+        try run cx {} catch ex => do try next ex catch ex => without ex
     let ls ← loopStat.get
     -- a run that unrolls has none
     let used := if st.summ then ls.used.length else 0
