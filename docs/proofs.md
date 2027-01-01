@@ -77,7 +77,7 @@ lake build Arm64.Prove checkproof
 python3 -m tools.prove --elf examples/functions/elf/clamp_u32.elf \
   --signature examples/functions/contracts/clamp_u32.json --contract examples/functions/contracts/clamp_u32.lean \
   --name clamp_u32.contract --out build/clamp        # exit code 0: proved
-python3 examples/functions/run.py                    # all 38 example functions
+python3 examples/functions/run.py                    # all 44 example functions
 ```
 
 ## How it works
@@ -160,18 +160,37 @@ python3 examples/functions/run.py                    # all 38 example functions
    whole sequence of step 10 follows once more without this shape: unrolling, the summaries of the first shape, and the rest, also where summaries
    are put off or come first, and all in the time that is left.
 
-13. `Rounds.lean`, `RoundsTac.lean`: contracts that walk through rounds. Such a contract says by a recursive definition what a loop does (a state, a step, a test
+13. `Runs.lean`: a contract that gives a number by a sorted list of runs `(first input, value)`, however long. The fold over the runs is a step
+   function, and on the inputs of one run every bit plane of the table is constant. That is what the kernel checks (`runsOk`: one shift and one mask for each run and
+   plane, 128 runs at a time, on a slice of the planes), together with the order of the starts. No comparison gets a truth table. The file knows nothing
+   of the machine or of an image. Spellings that are read (`runsTerm?`): `foldl` whose step keeps the value or takes that of the run, by `start ≤ x`, `x < start` and the like, written in place or as
+   a function of its own; a fold over a list of lists; `((runs.reverse.find? fun r => decide (r.1 ≤ x)).map value).getD d`. The element type is free: start and value are functions of it.
+   At the return address three steps go with it. They are used only if the contract's definitions hold lists of 256 elements or more in all, and then
+   *before* the general simplification, which would unfold those lists into one term:
+   - `decidedCases`: a result that is one list for some inputs and another one for the rest becomes the case that the facts decide.
+   - `boundsProve`: the numbers that the contract computes are evaluated by bounds, also a fold over runs when no run starts between the bounds (`RunsBetw`). For inputs past the last run.
+   - `cutProve`: all that the result has from the input comes through one value `R` of a table, and the contract computes a number `u` that agrees with `R` on 64 inputs. Then
+     `R = u` and `R < n` are proved for all inputs by truth tables (11. for `R`, the runs for `u`), and the goal is left with one number below `n`, which the
+     kernel tries in turn. What the result makes of `R` and the contract of `u` (names, digits, a list of bytes) doesn't meet the input at all.
+   Around it: the largest entry of a table of records at the one field that the index reaches (`packed_le_step`, tried after the bound over all entries), bounds through
+   a conditional value such as a sign extension (`ub_ite`), an index that the compiler wrote with `or` as the sum it is (`or_eq_sum`), and a table whose last block is only partly in the image.
+   Examples: `tier_small` (300 runs, a bit field of a record, runs looked for from the end), `tier_staged` (1500 runs, two stages), `layer_weight` (400 runs, a number computed from the value and stored in a region), `stop_fare`
+   (a signed field of a record as the index of the next table, no list).
+14. `Rounds.lean`, `RoundsTac.lean`: contracts that walk through rounds. Such a contract says by a recursive definition what a loop does (a state, a step, a test
    whether to go on), and its precondition often is the only place that bounds the number of rounds. Unfolded, all rounds are one nested term. As a fact for linear
    arithmetic that term alone used up the memory limit, at the first condition the code asked. The run by rounds keeps the precondition folded and evaluates the contract from the
-   outside in, as far as a path has come: a conditional between cases is decided by the facts of the path or stays whole, so later rounds are never unfolded. At the head of
-   a loop and before each branch, every computed value gets a name, so a round is written with the names of the round before. A number that the contract computes is replaced by the
-   word of the code with the same value on eight made-up inputs. That is a guess; it is proved as a closed theorem about one round (`∀ x c .., name = value → (K * x + c) / 2 ^ 64 = name`),
-   which later rounds of the path use again. A carry that only selects a value stays a value, so there is one path for each number of rounds. One round after the bound the evaluated
-   precondition is `False`, which ends the loop. At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only.
-   `Rounds.lean` knows nothing of the machine.
+   outside in, as far as a path has come: a conditional between cases, or an `or` in front of later rounds, is decided by the facts of the path or stays whole, so later rounds are never
+   unfolded. At the head of a loop and before each branch, every computed value gets a name, in registers and in memory, so a round is written with the names of the round before. A number that
+   the contract computes is replaced by the word of the code with the same value on eight made-up inputs. That is a guess; it is proved as a closed theorem about one round (`∀ h v n, n = h + v + c → (h + v + c) % 2 ^ 32 = n`),
+   which later rounds use again where they have the same form. A condition that only selects a value (a carry, `csel`) stays a value, so there is one path for each number of rounds.
+   Before each branch the premise is evaluated as far as the facts go. When it speaks of no later round any more, it is a fact like any other and says how the last test ends, or it is `False`.
+   At the return address the postcondition is evaluated in the same way, and what is left speaks of the last round only. A test of up to eight bits by a mask and a contract that asks for these bits one at a time are
+   read as the same facts. `Rounds.lean` knows nothing of the machine.
    This run is a fallback for one kind of function, read off the contract and the image: the precondition uses a recursive definition, and the image has a loop. Such a function
    is first tried like every other, for 40 s or up to 3000 MB. If that fails, the run by rounds follows, for 90 s or up to 5000 MB. If this fails too and the first one was cut off, it is tried like every other again, in the
-   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have no such limit and run as before. EXAMPLES
+   time that is left: at least 155 of the 285 s (300 s less the 15 s kept back). The options `a64.beforeRounds` and `a64.rounds` hold the two times. The messages of the proof say which way it went. All other functions have
+   no such limit and run as before. Examples: EXAMPLES
+
 
 Nothing in the rules or tactics names a function. If a step has no rule or a goal stays open, there is no theorem, and
 the tool reports the cause.
@@ -215,12 +234,18 @@ inputs written by hand; like the contracts it is not in this repository.
 - Tables at an index of more than 12 bits need the block rule: one input word of at most 22 bits after the facts, an index that is linear in the low
   bits and in the entry of at most one first table, strides that divide, tables inside one piece of the image. A table at an index that mixes two
   inputs, three stages with low bits at each stage, or a first table that holds byte offsets which the entry size doesn't divide are not covered.
-- A contract that lists thousands of runs or ranges costs one truth table per comparison (262 KB each at 21 input bits); several thousand
-  don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- A contract that lists ranges with `List.any`, or runs in a spelling that 13. doesn't read (a recursive function over the list, a signed argument hidden in a function of the contract's own, an index from `countP`), costs one truth
+  table per comparison (262 KB each at 21 input bits); several thousand don't fit into the memory limit. A few hundred do (about 470 ranges over 21 bits: 60 s, 2.6 GB).
+- Sorted runs need the input word itself as the argument of the fold, not a part of it, and all starts within the input's range after the facts; other folds are read
+  as one comparison per run, as before (`tests/fixtures/runs/seat_zone`). Two shapes are not covered:
+  a table with one entry for several inputs (`t[x >> 3]`) against runs over `x`, since the table's index must run with the low bits of the input (11.); and a result made
+  from the table's value *and* from other bits of the input, since the step to one number needs a value that equals a number of the contract and a result that has nothing else
+  from the input. `tests/fixtures/runs/valve_frame` has both and is a test that expects `inconclusive`.
 - The evaluation of a contract by bounds knows comparisons of numbers with literals, Boolean structure, `if`, `==` of numbers and `List.any`;
   other shapes are unfolded a step at a time and stay open if that doesn't lead to these.
 - A contract that walks through rounds: the numbers that it computes must be values of words that the code holds (up to 64 bits). A state of 128 bits that the contract
-  keeps as one number is not split into two words. Names forget how a value was computed, except for a small upper bound, so a path whose condition needs that is kept and may leave a goal open.
+  keeps as one number is not split into two words. A condition is decided by the facts about the names in it and, if that is not enough, by what these names stand for, one step back and no further.
+  A round with branches of its own multiplies the paths, unless the compiler made them `csel`.
   At most 64 rounds. What the order costs a function with a recursive precondition and a loop: if rounds don't prove it and it needs more than 40 s without them, up to 130 s are gone
   before that proof starts again, so one of more than about 155 s is lost. A cut run gives most of its memory back, not all: in one trace the second try started at 2.1 GB instead of 1.5 GB.
   If the image has writable data, the claim for any start data and the claim with the start data each take these steps, and what is put off to a last attempt gets what is left.

@@ -81,16 +81,32 @@ partial def fromBytes (e : Expr) : Bool :=
 same bytes as a number, and from then on both speak of one word. -/
 def inputWord (e : Expr) : Bool := (appParts? e).any (fun (m, _, _, _) => m == 56) && fromBytes e
 
+/-- The word that a value holds, without the zeros that a register adds to it: a value of 32 bits is named as one. -/
+partial def narrow (v : Expr) : Expr :=
+  match v.getAppFnArgs with
+  | (``BitVec.setWidth, #[w, m, u]) =>
+    match natLit? w, natLit? m with
+    | some w, some m =>
+      if (wordLit? u).isSome then v
+      else if w ≤ m then narrow u
+      -- cut off what was added before
+      else match u.getAppFnArgs with
+        | (``BitVec.setWidth, #[k, _, x]) => if (natLit? k).any (· ≤ m) then narrow x else v
+        | _ => v
+    | _, _ => v
+  | _ => v
+
 /-- Name what was computed (`all`), or only words of the input, the smaller values first, so that a later one is written with the names of the
 earlier ones. A small bound that follows from the operations stays known: a name can be the index of a table. -/
 def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
   let bases := (collectFVars {} w.G).fvarSet
   let mut g := g; let mut w := w
   for _ in [0:40] do
-    let vals := (valuesOf w.r (if all then w.f else mkConst ``Unit) w.C).filterMap fun v =>
+    -- the operands of an addition that set the flags are not in normal form: a condition is, when it is asked
+    let fl := all && (w.f.isAppOf ``subFlags || w.f.isAppOf ``logicFlags)
+    let vals := (valuesOf w.r (if fl then w.f else mkConst ``Unit) w.C).filterMap fun v =>
       if inputWord v then some v else if !all then none else
-      -- a 32-bit value keeps its width
-      let v := match v.getAppFnArgs with | (``BitVec.setWidth, #[_, _, u]) => if (wordLit? u).isNone then u else v | _ => v
+      let v := narrow v
       if v.isFVar || !tyIsWord v || onlyMoved v || v.hasAnyFVar bases.contains || nearWord v then none else some v
     let v? := vals.foldl (init := none) fun (m : Option Expr) v => match m with
       | some u => if v.approxDepth < u.approxDepth then some v else m
@@ -98,7 +114,7 @@ def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
     let some v := v? | break
     let ty ← instantiateMVars (← g.getType)
     let g0 := g
-    let (g', w') ← g0.withContext do
+    let (g', w', bound?) ← g0.withContext do
       let α ← inferType v
       let some n ← Rounds.width? v | throwError "width"
       let bound ← smallBound v n
@@ -114,7 +130,8 @@ def nameValues (g : MVarId) (w : WPv) (all : Bool) : X (MVarId × WPv) := do
       g0.assign (match bound with | some (_, h) => mkApp pf h | none => pf)
       let (_, g') ← m.mvarId!.introNP (if bound.isSome then 3 else 2)
       let some w' := wp? (← instantiateMVars (← g'.getType)).consumeMData | throwError "state"
-      return (g', w')
+      return (g', w', bound)
+    a64Log fun _ => g'.withContext do return s!"rounds: name {← ppExpr (mkFVar ((← getLCtx).decls.toList.reduceOption.reverse[if bound?.isSome then 2 else 1]!).fvarId)} := {← ppExpr v}"
     g := g'; w := w'
   return (g, w)
 
@@ -137,6 +154,76 @@ def roundSimp (ids : Array Ident) : X (Simp.Context × Simp.SimprocsArray) := do
   modify fun s => { s with ctxs := s.ctxs.insert `rounds c }
   return c
 
+theorem mask_bit {w : Nat} {x m m' : BitVec w} (i : Nat) (hi : i < w) (h : m = m' ||| BitVec.twoPow w i) :
+    (x &&& m = 0#w) ↔ (x.toNat / 2 ^ i % 2 = 0 ∧ x &&& m' = 0#w) := by
+  have bit : x.toNat / 2 ^ i % 2 = 0 ↔ x.getLsbD i = false := by
+    rw [BitVec.getLsbD, Nat.testBit_eq_decide_div_mod_eq]; simp
+  rw [bit]; subst h
+  constructor
+  · intro e
+    have hb : ∀ j, (x.getLsbD j && (m'.getLsbD j || (BitVec.twoPow w i).getLsbD j)) = false := by
+      intro j; rw [← BitVec.getLsbD_or, ← BitVec.getLsbD_and, e]; simp
+    refine ⟨by have := hb i; simpa [BitVec.getLsbD_twoPow, hi] using this, BitVec.eq_of_getLsbD_eq fun j hj => ?_⟩
+    have := hb j; rw [BitVec.getLsbD_and]; revert this
+    cases x.getLsbD j <;> cases m'.getLsbD j <;> simp
+  · rintro ⟨e1, e2⟩
+    apply BitVec.eq_of_getLsbD_eq; intro j hj
+    have hb : (x.getLsbD j && m'.getLsbD j) = false := by rw [← BitVec.getLsbD_and, e2]; simp
+    rw [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_twoPow]
+    by_cases hij : i = j
+    · subst hij; simp [e1]
+    · simp [hij]; simpa using hb
+theorem mask_done {w : Nat} {x : BitVec w} : (x &&& 0#w = 0#w) ↔ True := by simp
+
+theorem nonzero {w : Nat} {x : BitVec w} (h : 1 ≤ x.toNat) : ¬ x = 0#w := by rintro rfl; simp at h
+
+/-- `p`, which says that up to eight bits of a word are all 0 (`x &&& m = 0`) or not, as a statement about these bits of its number. -/
+def bitByBit (p : Expr) : MetaM (Option Simp.Result) := do
+  let some (_, a, b) := (p.not?.getD p).eq? | return none
+  unless wordLit? b == some 0 do return none
+  let (``HAnd.hAnd, #[_, _, _, _, x, m]) := a.getAppFnArgs | return none
+  let some k := wordLit? m | return none
+  let some w ← Rounds.width? x | return none
+  let bits := (List.range w).filter fun i => (k >>> i) % 2 == 1
+  if bits.length > 8 then return none
+  -- the lowest bit first
+  let mut rest := k
+  let mut ts : SimpTheorems := {}
+  for i in bits do
+    let next := rest - 2 ^ i
+    let hi ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit i, mkNatLit w])
+    let hm ← decideK (← mkEq (litW w rest) (← mkAppM ``HOr.hOr #[litW w next, mkApp2 (mkConst ``BitVec.twoPow) (mkNatLit w) (mkNatLit i)]))
+    ts ← ts.add (.stx `h .missing) #[] (← mkAppM ``propext #[mkAppN (mkConst ``mask_bit) #[mkNatLit w, x, litW w rest, litW w next, mkNatLit i, hi, hm]])
+    rest := next
+  ts ← ts.add (.stx `h .missing) #[] (← mkAppM ``propext #[mkApp2 (mkConst ``mask_done) (mkNatLit w) x])
+  let c ← Simp.mkContext (config := { failIfUnchanged := false }) (simpTheorems := #[ts]) (congrTheorems := ← getSimpCongrTheorems)
+  let (r, _) ← simp p c
+  return if r.expr == p then none else some r
+
+/-- Facts that a few bits of a word are all 0, or not, as facts about these bits of its number: a contract asks for one bit at a time. -/
+def maskFacts : MetaM (Array (Expr × Expr)) := do
+  let mut out := #[]
+  let named ← Rounds.names
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let mut ty ← instantiateMVars d.type
+    let mut fact := d.toExpr
+    -- "not 0" is kept as a bound
+    if let (``LE.le, #[_, _, one, n]) := ty.getAppFnArgs then
+      if natLit? one == some 1 && n.isAppOfArity ``BitVec.toNat 2 then
+        let some w ← Rounds.width? n.appArg! | continue
+        fact := mkApp3 (mkConst ``nonzero) (mkNatLit w) n.appArg! fact
+        ty := mkNot (← mkEq n.appArg! (litW w 0))
+    let some (_, a0, _) := (ty.not?.getD ty).eq? | continue
+    -- the test may be of a name for the masked word
+    if let some (x, v, h) := named.find? (·.1 == a0) then
+      let f ← mkLambdaFVars #[x] ty
+      fact ← mkEqMP (mkExpectedPropHint (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h)) (← mkEq ty (mkApp f v).headBeta)) fact
+      ty := (mkApp f v).headBeta
+    let some r ← bitByBit ty | continue
+    out := out.push (r.expr, ← mkEqMP (← r.getProof) fact)
+  return out
+
 /-- What the evaluation of a contract needs, for the goal with the values `es`. -/
 def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
   let cx ← read
@@ -158,10 +245,33 @@ def walkFor (es : Array Expr) (ids : Array Ident) : X Rounds.Walk := do
     later := (← recursive (ids.map (·.getId))).foldl (·.insert ·) {}
     log := fun s => a64Log fun _ => return s!"{← IO.monoMsNow} rounds: {((← s ()).replace "\n" " ").take 600}"
     decide := fun c => do
-      match ← (((decideP c).run #[]).run cx).run' {} with
-      | (.yes h, _) => return some (true, h)
-      | (.no h, _) => return some (false, h)
-      | _ => return none
+      let ask (c : Expr) : MetaM (Option (Bool × Expr)) := do
+        match ← (((decideP c).run #[]).run cx).run' {} with
+        | (.yes h, _) => return some (true, h)
+        | (.no h, _) => return some (false, h)
+        | _ => return none
+      if let some r ← ask c then return some r
+      let masks ← maskFacts
+      let asked (c : Expr) : MetaM (Option (Bool × Expr)) := do
+        if masks.isEmpty then return none
+        withLocalDeclsD (masks.map fun (t, _) => (`hmask, fun _ => pure t)) fun hs => do
+          let some (b, h) ← ask c | return none
+          return some (b, (← instantiateMVars h).replaceFVars hs (masks.map (·.2)))
+      if let some r ← asked c then return some r
+      -- the code may have tested what a name stands for, before it had the name
+      let mut c' := c
+      let mut pr ← mkEqRefl c
+      for (x, v, h) in ← Rounds.names do
+        unless c.containsFVar x.fvarId! do continue
+        let f ← mkLambdaFVars #[x] c'
+        c' := (mkApp f v).headBeta
+        pr ← mkEqTrans pr (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h))
+      if c' == c then return none
+      let r ← match ← ask c' with
+        | some r => pure (some r)
+        | none => asked c'
+      let some (b, h) := r | return none
+      return some (b, ← mkEqTrans (mkExpectedPropHint pr (← mkEq c c')) h)
     prove := fun p => do
       let g ← mkFreshExprSyntheticOpaqueMVar p
       let quick ← (do
@@ -182,6 +292,23 @@ def contractIds (w : WPv) (ownDefs : Name → MetaM (Array Name)) : MetaM (Array
   for x in v.value.getUsedConstants do for n in ← ownDefs x do unless defs.contains n do defs := defs.push n
   return defs.map fun n => mkIdent n
 
+/-- What the facts say about tests of a few bits that have a name already, as facts about these names: the next branch asks for them. -/
+def maskTests (g : MVarId) : X MVarId := g.withContext do
+  let mut g := g
+  for (x, v, h) in ← Rounds.names do
+    unless v.isAppOfArity ``HAnd.hAnd 6 && (wordLit? v.appArg!).isSome do continue
+    let some w ← Rounds.width? x | continue
+    let zero (y : Expr) : MetaM Expr := mkEq y (litW w 0)
+    let some r ← bitByBit (← zero v) | continue
+    let f ← withLocalDeclD `y (← inferType x) fun y => do mkLambdaFVars #[y] (← zero y)
+    let same ← mkEqTrans (mkExpectedPropHint (← mkCongrArg f (mkApp2 (mkConst ``Held.out) (← mkEq x v) h)) (← mkEq (← zero x) (← zero v))) (← r.getProof)
+    let fact? ← match (← (decideP r.expr).run #[]).1 with
+      | .yes e => pure (some (← zero x, ← mkOfEqTrue (← mkEqTrans same e)))
+      | .no e => pure (some (mkNot (← zero x), ← mkOfEqFalse (← mkEqTrans same e)))
+      | .open_ => pure none
+    if let some (p, pf) := fact? then g := (← (← g.assert `hbits p pf).intro1P).2
+  return g
+
 /-- The precondition, evaluated as far as the path has come. `none`: it is false, and the goal is proved. -/
 def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.withContext do
   let some d := (← getLCtx).findFromUserName? `hrounds | return g
@@ -190,24 +317,30 @@ def premise (g : MVarId) (w : WPv) (ids : Array Ident) : X (Option MVarId) := g.
   let (r, _) ← Rounds.evaluate cx p
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: premise of size {p.sizeWithoutSharing} now {r.expr.sizeWithoutSharing}"
   if r.expr == p then return g
-  let h := mkApp4 (mkConst ``Held.step) p r.expr d.toExpr (← r.getProof)
+  let h := mkApp4 (mkConst ``Held.step) p r.expr d.toExpr (← auxThm "premise" (← mkEq p r.expr) (← instantiateMVars (← r.getProof)))
+  -- the last round that the premise speaks of: what is left is a fact like any other
+  if !r.expr.isConstOf ``False && (r.expr.find? fun t => t.isConst && cx.later.contains t.constName!).isNone then
+    let (_, g') ← (← g.assert `hlast r.expr (mkApp2 (mkConst ``Held.out) r.expr h)).intro1P
+    return some (← maskTests (← g'.tryClear d.fvarId))
   if r.expr.isConstOf ``False then
     g.assign (← mkFalseElim (← g.getType) (mkApp2 (mkConst ``Held.out) r.expr h))
     return none
   let (_, g') ← (← g.assert `hrounds (mkApp (mkConst ``Held) r.expr) h).intro1P
   return some (← g'.tryClear d.fvarId)
 
-/-- Before an instruction: names for whole words of the input, for all values before a branch and at the head of a loop, and there the premise
-comes next. `none`: the path is impossible. -/
+/-- Before an instruction: names for whole words of the input, and for all values before a branch and at the head of a loop. Before a branch the
+premise comes next, so that it can speak of the words that the branch is about to test: if the contract has no round after this one, it says how the
+test ends. `none`: the path is impossible. -/
 def beforeStep (g : MVarId) (w : WPv) (a : Nat) (ownDefs : Name → MetaM (Array Name)) : X (Option MVarId) := do
   let isHead := (← head? a).isSome
   let branches := match ← peek a with | some (.bcond ..) | some (.cbz ..) | some (.tbz ..) => true | _ => false
   let (g, w) ← nameValues g w (isHead || branches)
-  unless isHead do return g
-  let n := (← get).arrivals.getD a 0
-  if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
-  modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
-  a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
+  if isHead then
+    let n := (← get).arrivals.getD a 0
+    if n > unrollLimit then throwError "step limit: no end of the rounds in sight"
+    modify fun s => { s with arrivals := s.arrivals.insert a (n + 1) }
+    a64Log fun _ => return s!"{← IO.monoMsNow} rounds: arrival {n}, {(← g.withContext Rounds.names).size} names"
+  unless branches do return g
   premise g w (← contractIds w ownDefs)
 
 /-- The postcondition, evaluated. What is left is about words that are unknowns from here on, with the bounds of the small ones. -/
@@ -217,8 +350,8 @@ def conclusion (g : MVarId) (ids : Array Ident) : X (Option MVarId) := g.withCon
   let (r, used) ← Rounds.evaluate cx p
   a64Log fun _ => return s!"{← IO.monoMsNow} rounds: conclusion of size {p.sizeWithoutSharing} now {r.expr.sizeWithoutSharing}, {used.size} words"
   if r.expr.isConstOf ``True then
-    g.assign (← mkOfEqTrue (← r.getProof)); return none
-  let mut g ← g.replaceTargetEq r.expr (← r.getProof)
+    g.assign (← mkOfEqTrue (← auxThm "conclusion" (← mkEq p r.expr) (← instantiateMVars (← r.getProof)))); return none
+  let mut g ← g.replaceTargetEq r.expr (← auxThm "conclusion" (← mkEq p r.expr) (← instantiateMVars (← r.getProof)))
   for u in used.qsort fun a b => a.approxDepth > b.approxDepth do
     if u.isFVar then continue
     g ← g.withContext do

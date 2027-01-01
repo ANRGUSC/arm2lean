@@ -70,6 +70,20 @@ def names : MetaM (Array (Expr × Expr × Expr)) := do
     if x.isFVar && !v.containsFVar x.fvarId! then out := out.push (x, v, d.toExpr)
   return out
 
+/-- `p` with names in place of what they stand for, and the proof that it is the same. A test that sets flags speaks of the sum itself, the contract of
+its name. -/
+def withNames (p : Expr) : MetaM (Expr × Expr) := do
+  let mut q := p
+  let mut pr ← mkEqRefl p
+  for (x, v, h) in (← names).reverse do
+    unless v.isApp && (q.find? (· == v)).isSome do continue
+    let f ← withLocalDeclD `y (← inferType x) fun y => mkLambdaFVars #[y] (q.replace fun t => if t == v then some y else none)
+    let new := (mkApp f x).headBeta
+    let e ← mkEq x v
+    pr ← mkEqTrans pr (mkExpectedPropHint (← mkCongrArg f (← mkEqSymm (mkApp2 (mkConst ``Held.out) e h))) (← mkEq q new))
+    q := new
+  return (q, pr)
+
 /-- A made-up number of `w` bits, the same on every run. -/
 def madeUp (k i w : Nat) : Nat := Id.run do
   let mut x := (k + 1) * 0x9E3779B97F4A7C15 + (i + 1) * 0xD1B54A32D192ED03

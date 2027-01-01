@@ -149,8 +149,8 @@ elab "a64_facts" : tactic => do
   | some g => replaceMainGoal [g]
   | none => replaceMainGoal []
 
-/-- Unfold the precondition into facts. -/
-elab "a64_pre" : tactic => do
+/-- Unfold the precondition into facts. `folded`: recursive definitions stay as they are, for a run that evaluates them round by round. -/
+def a64Pre (folded : Bool) : TacticM Unit := do
   let g ← getMainGoal
   let hpre := mkIdent `hpre
   let c ← g.withContext do
@@ -165,7 +165,8 @@ elab "a64_pre" : tactic => do
   let v ← getConstInfoDefn c
   let some pre := v.value.getAppArgs[0]!.constName? | throwError "contract"
   let defs ← ownDefs pre
-  let ids := (#[c] ++ defs).map fun n => mkIdent n
+  let later ← if folded then recursive defs else pure #[]
+  let ids := (#[c] ++ defs.filter (!later.contains ·)).map fun n => mkIdent n
   evalTactic (← `(tactic| (try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $hpre:ident)))
   -- a pattern on the bytes of a region
   for _ in [0:4] do
@@ -200,6 +201,8 @@ elab "a64_pre" : tactic => do
         let hS ← g.withContext <| Lean.Elab.Term.exprToSyntax (mkFVar x)
         evalTactic (← `(tactic| try simp [-BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le] at $(⟨hS⟩):term))
       if !(← getGoals).isEmpty then evalTactic (← `(tactic| a64_facts))
+
+elab "a64_pre" : tactic => a64Pre false
 
 theorem ne_of_not_and {α : Sort u} {x v : α} {A : α → Prop} (h : ¬ (A x ∧ x = v)) (hA : A v) : ¬ x = v :=
   fun e => h ⟨e ▸ hA, e⟩
@@ -954,6 +957,22 @@ def allBelow (g : MVarId) : MetaM (MVarId × Array FVarId) := g.withContext do
     g ← try g.clear d.fvarId catch _ => pure g
   return (g, out)
 
+/-- The number of list cells in a term, up to `max`. -/
+partial def listCount (e : Expr) (max : Nat) : Nat := Id.run do
+  let mut n := 0
+  let mut todo := #[e]
+  while !todo.isEmpty && n < max do
+    let e := todo.back!; todo := todo.pop
+    match e with
+    | .app f a =>
+      if e.isAppOfArity ``List.cons 3 then n := n + 1
+      todo := (todo.push f).push a
+    | .lam _ _ b _ => todo := todo.push b
+    | .letE _ _ v b _ => todo := (todo.push v).push b
+    | .mdata _ b | .proj _ _ b => todo := todo.push b
+    | _ => pure ()
+  return n
+
 /-- Goal at the return address: result, contract, unchanged regions. -/
 elab "a64_post" : tactic => do
   let g ← getMainGoal
@@ -965,6 +984,11 @@ elab "a64_post" : tactic => do
   let v ← getConstInfoDefn cE.constName!
   let defs ← ownDefs v.value.getAppArgs[1]!.constName!
   let ids := (#[cE.constName!] ++ defs).map fun n => mkIdent n
+  -- lists with 256 elements or more in all, in the contract's own definitions
+  let cells ← defs.foldlM (init := 0) fun k n => do
+    let some v := (← getConstInfo n).value? | return k
+    return k + listCount v 256
+  let longList := cells ≥ 256
   -- explicit outputs
   let ((outs, ho), (ret, hr), hs) ← g.withContext do
     let hE ← findOk w.E
@@ -1050,7 +1074,16 @@ elab "a64_post" : tactic => do
         let hyps ← hyps.filterM fun h => do isProp (← inferType h)
         match ← boundsDecide (← instantiateMVars (← g.getType)) hyps with
         | some (true, h) => g.assign h; return true
-        | _ => return false : MetaM Bool) then continue
+        | _ =>
+          -- the same for the numbers inside a result that is not a condition itself, as a list of bytes
+          -- only for a contract with a long list: unfolding that list into one term is what the old way would do next
+          unless longList do return false
+          let ty ← instantiateMVars (← g.getType)
+          if let some h ← withDeep (decidedCases ty hyps (boundsProve · hyps)) then g.assign h; return true
+          -- a value from a table at an index of many bits, and a number that the contract computes: equal, then one small number
+          if let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small))) then g.assign h; return true
+          let some h ← withDeep (decidedCases ty hyps (cutProve · hyps (boundOf small)) (nats := true)) | return false
+          g.assign h; return true : MetaM Bool) then continue
     let simpPost : TacticM Unit := do evalTactic (← `(tactic| simp (maxSteps := 2000000) [-Int.natCast_shiftRight, -BitVec.toInt_setWidth, -BitVec.toInt_srem, -BitVec.toInt_add, -BitVec.toInt_sub, -BitVec.toInt_ushiftRight, -BitVec.setWidth_and, -BitVec.setWidth_or, -BitVec.setWidth_xor, -BitVec.setWidth_ushiftRight, -BitVec.toNat_setWidth, -BitVec.toNat_append, -BitVec.toNat_and, -BitVec.toNat_or, -BitVec.toNat_xor, -BitVec.toNat_not, -BitVec.toNat_shiftLeft, -BitVec.toNat_ushiftRight, -BitVec.toNat_add, -BitVec.toNat_sub, -BitVec.toNat_neg, -BitVec.toNat_mul, -BitVec.extractLsb'_toNat, magicShr, magicExt, quotWidth, iteStep, linAdd, linSub, litFirst, msbLit, joinOr, joinExt, lowMask, extApp, setApp, shrApp, appDiv, appMod, appShr, wireOr, wireAnd, wireApp, wireShl, wireShr, wireRor, wireExt, wireSet, -List.getD_eq_getElem?_getD, -List.headD_eq_head?_getD, List.getD_cons_zero, List.getD_cons_succ, $[$ids:ident],*, a64_val, a64_post, slice, le]))
     let simpAt (h : Option Term) : TacticM Unit := do
       let some h := h | return
@@ -2099,7 +2132,7 @@ def roundsRun : TacticM Unit := do
   resetRun
   byRounds.set true
   evalTactic (← `(tactic| have $(mkIdent `hrounds) := Held.mk $(mkIdent `hpre)))
-  evalTactic (← `(tactic| a64_pre))
+  a64Pre true
   let g ← getMainGoal
   -- what is known about the input beside the premise: not the parts of it that go through rounds
   let g ← g.withContext do
@@ -2108,7 +2141,8 @@ def roundsRun : TacticM Unit := do
       if d.isImplementationDetail || !(← isProp d.type) then continue
       let ty ← instantiateMVars d.type
       if ty.isAppOf ``Held || ty.isAppOf ``Env.Ok then continue
-      if ty.sizeWithoutSharing > 100 || (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
+      let later := !(← recursive ty.getUsedConstants).isEmpty
+      if later || ty.sizeWithoutSharing > 100 || (ty.find? fun e => e.isAppOf ``ite || e.isAppOf ``dite || e.isAppOf ``cond).isSome then g ← g.tryClear d.fvarId
     return g
   replaceMainGoal [g]
   a64Run .rounds
